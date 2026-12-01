@@ -37,6 +37,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
 
     var inPip by mutableStateOf(false)
+    var pipTick by mutableStateOf(0)
 
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -48,7 +49,6 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
 
-        // Android 13+ asks before an app may show the "Playing" notification
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -60,18 +60,17 @@ class MainActivity : ComponentActivity() {
 
     fun enterPip() {
         try {
-            enterPictureInPictureMode(
-                PictureInPictureParams.Builder()
-                    .setAspectRatio(Rational(16, 9))
-                    .build()
-            )
-        } catch (e: Exception) {
-            // PiP not available on this screen
+            if (!isInPictureInPictureMode && PlayerHolder.player != null) {
+                enterPictureInPictureMode(
+                    PictureInPictureParams.Builder()
+                        .setAspectRatio(Rational(16, 9))
+                        .build()
+                )
+            }
+        } catch (_: Exception) {
         }
     }
 
-    // Pressing Home while a video is open floats it in a small window.
-    // Locking the phone does not call this, so the video keeps playing then.
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (PlayerHolder.player != null) enterPip()
@@ -83,8 +82,8 @@ class MainActivity : ComponentActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         inPip = isInPictureInPictureMode
+        pipTick++
 
-        // If the little window was closed with its X, stop the video
         if (!isInPictureInPictureMode && lifecycle.currentState == Lifecycle.State.CREATED) {
             PlayerHolder.player?.pause()
             stopService(Intent(this, PlaybackService::class.java))
@@ -97,7 +96,15 @@ sealed class Screen {
     object Home : Screen()
     data class Items(val kind: Kind, val category: Category) : Screen()
     data class Episodes(val series: Item) : Screen()
-    data class Play(val title: String, val url: String, val live: Boolean) : Screen()
+    data class Play(
+        val mediaId: String,
+        val title: String,
+        val url: String,
+        val live: Boolean,
+        val startPositionMs: Long = 0L,
+        val seriesId: String? = null,
+        val seriesName: String? = null
+    ) : Screen()
 }
 
 @Composable
@@ -115,8 +122,22 @@ fun App(activity: MainActivity) {
     fun open(item: Item, kind: Kind) {
         val api = state.api ?: return
         when (kind) {
-            Kind.LIVE -> stack.add(Screen.Play(item.name, api.liveUrl(item), true))
-            Kind.MOVIES -> stack.add(Screen.Play(item.name, api.movieUrl(item), false))
+            Kind.LIVE -> stack.add(
+                Screen.Play(
+                    mediaId = "live_${item.id}",
+                    title = item.name,
+                    url = api.liveUrl(item),
+                    live = true
+                )
+            )
+            Kind.MOVIES -> stack.add(
+                Screen.Play(
+                    mediaId = "movie_${item.id}",
+                    title = item.name,
+                    url = api.movieUrl(item),
+                    live = false
+                )
+            )
             Kind.SERIES -> stack.add(Screen.Episodes(item))
         }
     }
@@ -141,6 +162,19 @@ fun App(activity: MainActivity) {
                     state = state,
                     onCategory = { stack.add(Screen.Items(state.kind, it)) },
                     onItem = { open(it, state.kind) },
+                    onContinue = { entry ->
+                        stack.add(
+                            Screen.Play(
+                                mediaId = entry.id,
+                                title = entry.title,
+                                url = entry.url,
+                                live = entry.live,
+                                startPositionMs = entry.positionMs,
+                                seriesId = entry.seriesId,
+                                seriesName = entry.seriesName
+                            )
+                        )
+                    },
                     onLogout = {
                         state.logout()
                         stack.clear()
@@ -151,11 +185,15 @@ fun App(activity: MainActivity) {
                 is Screen.Episodes -> EpisodesScreen(state, s.series) { ep ->
                     val api = state.api
                     if (api != null) {
+                        // Pushes Play onto Episodes so Back returns straight to this show's episodes
                         stack.add(
                             Screen.Play(
-                                "${s.series.name} · S${ep.season}E${ep.number}",
-                                api.episodeUrl(ep),
-                                false
+                                mediaId = "ep_${s.series.id}_${ep.id}",
+                                title = "${s.series.name} · S${ep.season}E${ep.number}",
+                                url = api.episodeUrl(ep),
+                                live = false,
+                                seriesId = s.series.id,
+                                seriesName = s.series.name
                             )
                         )
                     }
@@ -165,11 +203,23 @@ fun App(activity: MainActivity) {
                     url = s.url,
                     live = s.live,
                     inPip = activity.inPip,
-                    onEnterPip = { activity.enterPip() }
+                    pipTick = activity.pipTick,
+                    startPositionMs = s.startPositionMs,
+                    onEnterPip = { activity.enterPip() },
+                    onProgress = { posMs, durMs ->
+                        state.recordProgress(
+                            id = s.mediaId,
+                            title = s.title,
+                            url = s.url,
+                            live = s.live,
+                            positionMs = posMs,
+                            durationMs = durMs,
+                            seriesId = s.seriesId,
+                            seriesName = s.seriesName
+                        )
+                    }
                 )
             }
         }
     }
 }
-
-// END OF FILE
