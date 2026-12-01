@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -43,6 +44,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -111,8 +114,15 @@ class VlcSession(context: Context) : PlayerControl {
         }
     }
 
-    fun attachIfNeeded(layout: VLCVideoLayout, viewState: ViewState) {
-        if (released || viewState.attached) return
+    fun attachFresh(layout: VLCVideoLayout, viewState: ViewState) {
+        if (released) return
+        try {
+            if (viewState.attached) {
+                mediaPlayer.detachViews()
+                viewState.attached = false
+            }
+        } catch (_: Exception) {
+        }
         try {
             mediaPlayer.attachViews(layout, null, false, false)
             viewState.attached = true
@@ -178,7 +188,10 @@ fun PlayerScreen(
     url: String,
     live: Boolean,
     inPip: Boolean,
-    onEnterPip: () -> Unit
+    pipTick: Int = 0,
+    startPositionMs: Long = 0L,
+    onEnterPip: () -> Unit,
+    onProgress: ((positionMs: Long, durationMs: Long) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("lean", Context.MODE_PRIVATE) }
@@ -188,7 +201,8 @@ fun PlayerScreen(
     var liveMs by remember { mutableIntStateOf(prefs.getInt("live_buf_ms_v6", 5000)) }
     var movieSec by remember { mutableIntStateOf(prefs.getInt("movie_buf_s_v3", 40)) }
     var restartKey by remember { mutableIntStateOf(0) }
-    var resumeMs by remember { mutableLongStateOf(0L) }
+    var surfaceGen by remember { mutableIntStateOf(0) }
+    var resumeMs by remember { mutableLongStateOf(startPositionMs) }
     var hasPlayed by remember { mutableStateOf(false) }
     var bufferingPct by remember { mutableFloatStateOf(100f) }
     var lastBufferEvent by remember { mutableLongStateOf(0L) }
@@ -199,7 +213,7 @@ fun PlayerScreen(
     var showControls by remember { mutableStateOf(false) }
     var touchStamp by remember { mutableIntStateOf(0) }
     var playing by remember { mutableStateOf(false) }
-    var timeMs by remember { mutableLongStateOf(0L) }
+    var timeMs by remember { mutableLongStateOf(startPositionMs) }
     var lengthMs by remember { mutableLongStateOf(0L) }
     var progress by remember { mutableFloatStateOf(0f) }
     var scrubbing by remember { mutableStateOf(false) }
@@ -223,11 +237,24 @@ fun PlayerScreen(
         setSystemBarsVisible(next)
     }
 
-    // Hide top & navigation bars on enter, restore when leaving PlayerScreen
     DisposableEffect(Unit) {
         setSystemBarsVisible(false)
         onDispose {
             setSystemBarsVisible(true)
+        }
+    }
+
+    DisposableEffect(session, url) {
+        onDispose {
+            if (!live && !session.released) {
+                try {
+                    val pos = maxOf(session.mediaPlayer.time, resumeMs)
+                    val dur = maxOf(session.mediaPlayer.length, lengthMs)
+                    if (pos > 0L) onProgress?.invoke(pos, dur)
+                } catch (_: Exception) {
+                    if (resumeMs > 0L) onProgress?.invoke(resumeMs, lengthMs)
+                }
+            }
         }
     }
 
@@ -264,6 +291,52 @@ fun PlayerScreen(
         }
     }
 
+    DisposableEffect(session) {
+        val owner = context.findComponentActivity()
+        val observer = LifecycleEventObserver { _, event ->
+            if (session.released) return@LifecycleEventObserver
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    viewState.stopped = true
+                    if (!live) {
+                        try {
+                            val t = session.mediaPlayer.time
+                            if (t > 0L) resumeMs = t
+                        } catch (_: Exception) {
+                        }
+                    }
+                    try {
+                        session.mediaPlayer.detachViews()
+                    } catch (_: Exception) {
+                    }
+                    viewState.attached = false
+                }
+                Lifecycle.Event.ON_START -> {
+                    if (viewState.stopped) {
+                        viewState.stopped = false
+                        surfaceGen++
+                        if (!session.userPaused) {
+                            try {
+                                session.mediaPlayer.play()
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                }
+                else -> {}
+            }
+        }
+        owner?.lifecycle?.addObserver(observer)
+        onDispose { owner?.lifecycle?.removeObserver(observer) }
+    }
+
+    LaunchedEffect(pipTick) {
+        if (pipTick > 0 && !session.released) {
+            delay(120)
+            surfaceGen++
+        }
+    }
+
     LaunchedEffect(url, liveMs, restartKey) {
         if (session.released) return@LaunchedEffect
         if (restartKey > 0) {
@@ -291,7 +364,7 @@ fun PlayerScreen(
                 if (!live && !session.released) {
                     try {
                         val t = session.mediaPlayer.time
-                        if (t > 0) resumeMs = t
+                        if (t > 0L) resumeMs = t
                     } catch (_: Exception) {
                     }
                 }
@@ -306,6 +379,7 @@ fun PlayerScreen(
         var lastTime = -1L
         var lastMove = SystemClock.elapsedRealtime()
         var lastRecover = 0L
+        var ticks = 0
         while (true) {
             delay(500)
             if (session.released) break
@@ -314,12 +388,20 @@ fun PlayerScreen(
                 val now = SystemClock.elapsedRealtime()
                 val t = mp.time
                 playing = mp.isPlaying
-                timeMs = t
+                if (t >= 0L) {
+                    timeMs = t
+                    if (!live && t > 0L) resumeMs = t
+                }
                 lengthMs = mp.length
-                if (!scrubbing && lengthMs > 0) progress = mp.position
+                if (!scrubbing && lengthMs > 0L) progress = (t.toFloat() / lengthMs.toFloat()).coerceIn(0f, 1f)
                 if (t != lastTime) {
                     lastTime = t
                     lastMove = now
+                }
+
+                ticks++
+                if (!live && ticks % 20 == 0 && resumeMs > 5_000L) {
+                    onProgress?.invoke(resumeMs, lengthMs)
                 }
 
                 if (live) {
@@ -396,7 +478,7 @@ fun PlayerScreen(
     fun stepMovie(dir: Int) {
         try {
             val t = session.mediaPlayer.time
-            if (t > 0) resumeMs = t
+            if (t > 0L) resumeMs = t
         } catch (_: Exception) {
         }
         val found = movieSteps.indexOfFirst { it >= movieSec }
@@ -424,8 +506,9 @@ fun PlayerScreen(
             val mp = session.mediaPlayer
             val len = mp.length
             var target = maxOf(mp.time + deltaMs, 0L)
-            if (len > 2000) target = minOf(target, len - 1000)
+            if (len > 2000L) target = minOf(target, len - 1000L)
             mp.time = target
+            if (!live) resumeMs = target
         } catch (_: Exception) {
         }
     }
@@ -446,21 +529,18 @@ fun PlayerScreen(
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        AndroidView(
-            factory = { ctx ->
-                VLCVideoLayout(ctx).also { layout ->
-                    viewState.layout = layout
-                    session.attachIfNeeded(layout, viewState)
-                }
-            },
-            update = { layout ->
-                viewState.layout = layout
-                session.attachIfNeeded(layout, viewState)
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+        key(surfaceGen) {
+            AndroidView(
+                factory = { ctx ->
+                    VLCVideoLayout(ctx).also { layout ->
+                        viewState.layout = layout
+                        session.attachFresh(layout, viewState)
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
-        // Single tap toggles controls & system bars on/off
         Box(
             Modifier
                 .fillMaxSize()
@@ -550,7 +630,10 @@ fun PlayerScreen(
                     },
                     onValueChangeFinished = {
                         try {
-                            if (!session.released) session.mediaPlayer.position = progress
+                            if (!session.released) {
+                                session.mediaPlayer.position = progress
+                                if (lengthMs > 0L) resumeMs = (progress * lengthMs).toLong()
+                            }
                         } catch (_: Exception) {
                         }
                         scrubbing = false
