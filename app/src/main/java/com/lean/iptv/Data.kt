@@ -2,6 +2,8 @@ package com.lean.iptv
 
 import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -25,6 +27,18 @@ data class Category(val id: String, val name: String)
 data class Item(val id: String, val name: String, val ext: String, val key: String)
 data class Episode(val id: String, val season: Int, val number: Int, val title: String, val ext: String)
 
+data class ContinueEntry(
+    val id: String,
+    val title: String,
+    val url: String,
+    val live: Boolean,
+    val positionMs: Long,
+    val durationMs: Long,
+    val seriesId: String? = null,
+    val seriesName: String? = null,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
 private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 
 private fun httpGet(url: String, timeoutMs: Int = 25000): String {
@@ -41,7 +55,6 @@ private fun httpGet(url: String, timeoutMs: Int = 25000): String {
     }
 }
 
-// Reads a field whether the provider sent it as text or as a number
 private fun JSONObject.str(key: String): String? {
     if (!has(key) || isNull(key)) return null
     val v = opt(key)?.toString()
@@ -146,7 +159,6 @@ class Api(host: String, username: String, password: String) {
         }
     }
 
-    // Raw .ts feed for live (lowest delay)
     fun liveUrl(item: Item) = "$base/live/$u/$p/${item.id}.ts"
     fun movieUrl(item: Item) = "$base/movie/$u/$p/${item.id}.${item.ext}"
     fun episodeUrl(ep: Episode) = "$base/series/$u/$p/${ep.id}.${ep.ext}"
@@ -154,9 +166,11 @@ class Api(host: String, username: String, password: String) {
 
 class AppState(private val prefs: SharedPreferences) {
     var host by mutableStateOf(prefs.getString("host", "") ?: "")
+    var backupHost by mutableStateOf(prefs.getString("backup_host", "") ?: "")
     var username by mutableStateOf(prefs.getString("user", "") ?: "")
     var password by mutableStateOf(prefs.getString("pass", "") ?: "")
     var dataSaver by mutableStateOf(prefs.getBoolean("data_saver", true))
+    var liveBufferMs by mutableIntStateOf(prefs.getInt("live_buf_ms_v6", 5000))
 
     var loading by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
@@ -173,8 +187,121 @@ class AppState(private val prefs: SharedPreferences) {
     val libraryLoading = mutableStateMapOf<Kind, Boolean>()
     var libraryError by mutableStateOf<String?>(null)
     val episodeCache = mutableStateMapOf<String, List<Episode>>()
+    val continueWatching = mutableStateListOf<ContinueEntry>()
 
     var api: Api? = null
+
+    init {
+        loadContinueWatching()
+    }
+
+    private fun loadContinueWatching() {
+        val raw = prefs.getString("continue_watching_v1", null) ?: return
+        try {
+            val arr = JSONArray(raw)
+            val list = ArrayList<ContinueEntry>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id", "")
+                val title = o.optString("title", "")
+                val url = o.optString("url", "")
+                if (id.isEmpty() || url.isEmpty()) continue
+                list.add(
+                    ContinueEntry(
+                        id = id,
+                        title = title,
+                        url = url,
+                        live = o.optBoolean("live", false),
+                        positionMs = o.optLong("positionMs", 0L),
+                        durationMs = o.optLong("durationMs", 0L),
+                        seriesId = o.optString("seriesId", "").ifEmpty { null },
+                        seriesName = o.optString("seriesName", "").ifEmpty { null },
+                        updatedAt = o.optLong("updatedAt", 0L)
+                    )
+                )
+            }
+            continueWatching.clear()
+            continueWatching.addAll(list.sortedByDescending { it.updatedAt })
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun persistContinueWatching() {
+        val arr = JSONArray()
+        for (e in continueWatching.take(20)) {
+            val o = JSONObject()
+            o.put("id", e.id)
+            o.put("title", e.title)
+            o.put("url", e.url)
+            o.put("live", e.live)
+            o.put("positionMs", e.positionMs)
+            o.put("durationMs", e.durationMs)
+            o.put("seriesId", e.seriesId ?: "")
+            o.put("seriesName", e.seriesName ?: "")
+            o.put("updatedAt", e.updatedAt)
+            arr.put(o)
+        }
+        prefs.edit().putString("continue_watching_v1", arr.toString()).apply()
+    }
+
+    fun recordProgress(
+        id: String,
+        title: String,
+        url: String,
+        live: Boolean,
+        positionMs: Long,
+        durationMs: Long,
+        seriesId: String? = null,
+        seriesName: String? = null
+    ) {
+        if (live || positionMs < 5_000L) return
+        val finished = durationMs > 0L && positionMs >= durationMs - 15_000L
+        continueWatching.removeAll { it.id == id || (seriesId != null && it.seriesId == seriesId && finished) }
+        if (!finished) {
+            continueWatching.add(
+                0,
+                ContinueEntry(
+                    id = id,
+                    title = title,
+                    url = url,
+                    live = false,
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    seriesId = seriesId,
+                    seriesName = seriesName,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            while (continueWatching.size > 20) {
+                continueWatching.removeAt(continueWatching.lastIndex)
+            }
+        }
+        persistContinueWatching()
+    }
+
+    private fun persistHosts() {
+        prefs.edit()
+            .putString("host", host)
+            .putString("backup_host", backupHost)
+            .apply()
+    }
+
+    fun swapHosts() {
+        if (backupHost.isBlank()) return
+        val oldPrimary = host
+        host = backupHost
+        backupHost = oldPrimary
+        persistHosts()
+        categories.clear()
+        library.clear()
+        episodeCache.clear()
+        items = emptyList()
+        itemsKey = ""
+        error = null
+        if (api != null) {
+            api = Api(host, username, password)
+        }
+    }
 
     suspend fun login(): Boolean {
         loading = true
@@ -188,6 +315,7 @@ class AppState(private val prefs: SharedPreferences) {
             api = a
             prefs.edit()
                 .putString("host", host)
+                .putString("backup_host", backupHost)
                 .putString("user", username)
                 .putString("pass", password)
                 .apply()
@@ -235,7 +363,6 @@ class AppState(private val prefs: SharedPreferences) {
         }
     }
 
-    // Downloads a section's whole list once, so the search box can look through all of it
     suspend fun loadLibrary(k: Kind) {
         val a = api ?: return
         if (library[k] != null || libraryLoading[k] == true) return
@@ -257,6 +384,11 @@ class AppState(private val prefs: SharedPreferences) {
         prefs.edit().putBoolean("data_saver", v).apply()
     }
 
+    fun setLiveBuffer(ms: Int) {
+        liveBufferMs = ms
+        prefs.edit().putInt("live_buf_ms_v6", ms).apply()
+    }
+
     fun logout() {
         api = null
         categories.clear()
@@ -267,5 +399,3 @@ class AppState(private val prefs: SharedPreferences) {
         query = ""
     }
 }
-
-// END OF FILE
