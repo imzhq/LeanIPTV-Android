@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -361,6 +362,8 @@ fun ItemsScreen(state: AppState, kind: Kind, category: Category, onItem: (Item) 
 fun EpisodesScreen(state: AppState, series: Item, onEpisode: (Episode) -> Unit) {
     var loading by remember { mutableStateOf(state.episodeCache[series.id] == null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var lastSelectedId by remember(series.id) { mutableStateOf<String?>(null) }
+    val listState = remember(series.id) { LazyListState() }
 
     LaunchedEffect(series.id) {
         if (state.episodeCache[series.id] == null) {
@@ -403,13 +406,31 @@ fun EpisodesScreen(state: AppState, series: Item, onEpisode: (Episode) -> Unit) 
         }
         error?.let { Text(it, color = Color.Red, fontSize = 12.sp) }
         LazyColumn(
-            Modifier
+            state = listState,
+            modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            items(episodes) { ep ->
-                ListRow("S${ep.season} E${ep.number} · ${ep.title}") { onEpisode(ep) }
+            items(episodes, key = { it.id }) { ep ->
+                val isLast = ep.id == lastSelectedId
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isLast) Color(0xFF333B4D) else Color(0xFF262626))
+                        .clickable {
+                            lastSelectedId = ep.id
+                            onEpisode(ep)
+                        }
+                        .padding(16.dp)
+                ) {
+                    Text(
+                        if (isLast) "S${ep.season} E${ep.number} · ${ep.title}  (Last watched)"
+                        else "S${ep.season} E${ep.number} · ${ep.title}",
+                        color = Color.White
+                    )
+                }
             }
         }
     }
