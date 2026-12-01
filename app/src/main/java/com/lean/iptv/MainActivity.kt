@@ -185,7 +185,6 @@ fun App(activity: MainActivity) {
                 is Screen.Episodes -> EpisodesScreen(state, s.series) { ep ->
                     val api = state.api
                     if (api != null) {
-                        // Pushes Play onto Episodes so Back returns straight to this show's episodes
                         stack.add(
                             Screen.Play(
                                 mediaId = "ep_${s.series.id}_${ep.id}",
