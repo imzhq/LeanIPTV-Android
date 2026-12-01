@@ -60,8 +60,8 @@ object PlayerHolder {
     var player: PlayerControl? = null
 }
 
-private val liveSteps = listOf(300, 500, 800, 1200, 2000, 3000, 5000)   // milliseconds
-private const val MOVIE_BUFFER_S = 20
+private val liveSteps = listOf(800, 1500, 2500, 4000, 5000, 6000, 8000) // milliseconds
+private val movieSteps = listOf(20, 35, 50, 75)                        // seconds
 
 private fun clock(ms: Long): String {
     val s = maxOf(ms, 0L) / 1000
@@ -87,7 +87,13 @@ private class ViewState {
 }
 
 private class VlcSession(context: Context) : PlayerControl {
-    val libVlc = LibVLC(context.applicationContext, arrayListOf("--http-reconnect"))
+    val libVlc = LibVLC(
+        context.applicationContext,
+        arrayListOf(
+            "--http-reconnect",
+            "--audio-language=eng,en"
+        )
+    )
     val mediaPlayer = MediaPlayer(libVlc)
 
     @Volatile
@@ -115,6 +121,7 @@ private class VlcSession(context: Context) : PlayerControl {
             if (startSec > 0) media.addOption(":start-time=$startSec")
         }
         media.addOption(":http-reconnect")
+        media.addOption(":audio-language=eng,en")
         mediaPlayer.media = media
         media.release()
         mediaPlayer.play()
@@ -152,7 +159,8 @@ fun PlayerScreen(
     val session = remember { VlcSession(context) }
     val viewState = remember { ViewState() }
 
-    var liveMs by remember { mutableIntStateOf(prefs.getInt("live_buf_ms_v4", 800)) }
+    var liveMs by remember { mutableIntStateOf(prefs.getInt("live_buf_ms_v6", 5000)) }
+    var movieSec by remember { mutableIntStateOf(prefs.getInt("movie_buf_s_v3", 40)) }
     var restartKey by remember { mutableIntStateOf(0) }
     var layoutKey by remember { mutableIntStateOf(0) }
     var resumeMs by remember { mutableLongStateOf(0L) }
@@ -266,7 +274,7 @@ fun PlayerScreen(
         }
         if (session.released) return@LaunchedEffect
         hasPlayed = false
-        val bufferMs = if (live) liveMs else MOVIE_BUFFER_S * 1000
+        val bufferMs = if (live) liveMs else movieSec * 1000
         val startSec = if (live) 0 else (resumeMs / 1000).toInt()
         session.start(url, live, bufferMs, startSec)
     }
@@ -274,7 +282,7 @@ fun PlayerScreen(
     LaunchedEffect(errorStamp) {
         if (errorStamp != 0L) {
             if (errorCount < 5) {
-                delay(3000)
+                delay(4500)
                 errorCount++
                 if (!live) {
                     try {
@@ -290,6 +298,7 @@ fun PlayerScreen(
         }
     }
 
+    // Progress & stall recovery: live TV restarts after a real freeze; VOD lets VLC keep buffering
     LaunchedEffect(session) {
         var lastTime = -1L
         var lastMove = SystemClock.elapsedRealtime()
@@ -310,14 +319,14 @@ fun PlayerScreen(
                     lastMove = now
                 }
 
-                val lastSign = maxOf(lastMove, lastBufferEvent)
-                val limit = if (hasPlayed) 10_000L else 60_000L
-                val atEnd = !live && lengthMs > 0 && t >= lengthMs - 2000
-                if (!session.userPaused && !atEnd && now - lastSign > limit && now - lastRecover > 15_000L) {
-                    lastRecover = now
-                    lastMove = now
-                    if (!live && t > 0) resumeMs = t
-                    restartKey++
+                if (live) {
+                    val lastSign = maxOf(lastMove, lastBufferEvent)
+                    val limit = if (hasPlayed) 16_000L else 60_000L
+                    if (!session.userPaused && now - lastSign > limit && now - lastRecover > 25_000L) {
+                        lastRecover = now
+                        lastMove = now
+                        restartKey++
+                    }
                 }
             } catch (_: Exception) {
                 break
@@ -372,7 +381,21 @@ fun PlayerScreen(
         val found = liveSteps.indexOfFirst { it >= liveMs }
         val idx = if (found < 0) liveSteps.lastIndex else found
         liveMs = liveSteps[(idx + dir).coerceIn(0, liveSteps.lastIndex)]
-        prefs.edit().putInt("live_buf_ms_v4", liveMs).apply()
+        prefs.edit().putInt("live_buf_ms_v6", liveMs).apply()
+        errorCount = 0
+        restartKey++
+    }
+
+    fun stepMovie(dir: Int) {
+        try {
+            val t = session.mediaPlayer.time
+            if (t > 0) resumeMs = t
+        } catch (_: Exception) {
+        }
+        val found = movieSteps.indexOfFirst { it >= movieSec }
+        val idx = if (found < 0) movieSteps.lastIndex else found
+        movieSec = movieSteps[(idx + dir).coerceIn(0, movieSteps.lastIndex)]
+        prefs.edit().putInt("movie_buf_s_v3", movieSec).apply()
         errorCount = 0
         restartKey++
     }
@@ -529,8 +552,15 @@ fun PlayerScreen(
                         Text(if (playing) "Pause" else "Play", color = Color.White)
                     }
                     TextButton(onClick = { touch(); seekBy(30_000L) }) { Text("+30 s", color = Color.White) }
+                    TextButton(onClick = { touch(); stepMovie(-1) }) { Text("Cache -", color = Color.White) }
+                    TextButton(onClick = { touch(); stepMovie(1) }) { Text("Cache +", color = Color.White) }
                     TextButton(onClick = { touch(); onEnterPip() }) { Text("PiP", color = Color.White) }
                 }
+                Text(
+                    "VOD cache: ${movieSec} s (tap Cache + on a train if movies/shows buffer)",
+                    color = Color.Gray,
+                    fontSize = 11.sp
+                )
             }
         }
     }
