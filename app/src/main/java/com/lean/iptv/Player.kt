@@ -12,7 +12,6 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -27,7 +26,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -45,8 +43,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -108,42 +104,42 @@ class VlcSession(context: Context) : PlayerControl {
 
     override fun pause() {
         userPaused = true
+        if (released) return
         try {
             mediaPlayer.pause()
         } catch (_: Exception) {
         }
     }
 
-    fun start(url: String, live: Boolean, bufferMs: Int, startSec: Int) {
-        userPaused = false
-        val media = Media(libVlc, Uri.parse(url))
-        media.addOption(":network-caching=$bufferMs")
-        if (live) {
-            media.addOption(":live-caching=$bufferMs")
-        } else {
-            media.addOption(":file-caching=$bufferMs")
-            if (startSec > 0) media.addOption(":start-time=$startSec")
+    fun attachIfNeeded(layout: VLCVideoLayout, viewState: ViewState) {
+        if (released || viewState.attached) return
+        try {
+            mediaPlayer.attachViews(layout, null, false, false)
+            viewState.attached = true
+        } catch (_: Exception) {
+            viewState.attached = false
         }
-        media.addOption(":http-reconnect")
-        media.addOption(":audio-language=eng,en")
-        mediaPlayer.media = media
-        media.release()
-        mediaPlayer.play()
     }
 
-    fun applyFillScreen(layout: VLCVideoLayout, fill: Boolean) {
+    fun start(url: String, live: Boolean, bufferMs: Int, startSec: Int) {
+        if (released) return
+        userPaused = false
         try {
-            val dm = layout.context.resources.displayMetrics
-            val w = dm.widthPixels
-            val h = dm.heightPixels
-            if (w <= 0 || h <= 0) return
-            if (fill) {
-                mediaPlayer.setScale(0f)
-                mediaPlayer.setAspectRatio("$w:$h")
-            } else {
-                mediaPlayer.setAspectRatio(null)
-                mediaPlayer.setScale(0f)
+            val media = Media(libVlc, Uri.parse(url)).apply {
+                setHWDecoderEnabled(true, false)
+                addOption(":network-caching=$bufferMs")
+                addOption(":http-reconnect")
+                addOption(":audio-language=eng,en")
+                if (live) {
+                    addOption(":live-caching=$bufferMs")
+                } else {
+                    addOption(":file-caching=$bufferMs")
+                    if (startSec > 0) addOption(":start-time=$startSec")
+                }
             }
+            mediaPlayer.media = media
+            media.release()
+            mediaPlayer.play()
         } catch (_: Exception) {
         }
     }
@@ -153,13 +149,22 @@ class VlcSession(context: Context) : PlayerControl {
         released = true
         try {
             mediaPlayer.setEventListener(null)
-            mediaPlayer.detachViews()
         } catch (_: Exception) {
         }
         Thread {
             try {
                 mediaPlayer.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                mediaPlayer.detachViews()
+            } catch (_: Exception) {
+            }
+            try {
                 mediaPlayer.release()
+            } catch (_: Exception) {
+            }
+            try {
                 libVlc.release()
             } catch (_: Exception) {
             }
@@ -177,13 +182,12 @@ fun PlayerScreen(
 ) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("lean", Context.MODE_PRIVATE) }
-    val session = remember { VlcSession(context) }
-    val viewState = remember { ViewState() }
+    val session = remember(url) { VlcSession(context) }
+    val viewState = remember(url) { ViewState() }
 
     var liveMs by remember { mutableIntStateOf(prefs.getInt("live_buf_ms_v6", 5000)) }
     var movieSec by remember { mutableIntStateOf(prefs.getInt("movie_buf_s_v3", 40)) }
     var restartKey by remember { mutableIntStateOf(0) }
-    var layoutKey by remember { mutableIntStateOf(0) }
     var resumeMs by remember { mutableLongStateOf(0L) }
     var hasPlayed by remember { mutableStateOf(false) }
     var bufferingPct by remember { mutableFloatStateOf(100f) }
@@ -192,7 +196,6 @@ fun PlayerScreen(
     var errorCount by remember { mutableIntStateOf(0) }
     var status by remember { mutableStateOf("") }
 
-    var fillScreen by remember { mutableStateOf(true) }
     var showControls by remember { mutableStateOf(false) }
     var touchStamp by remember { mutableIntStateOf(0) }
     var playing by remember { mutableStateOf(false) }
@@ -201,27 +204,30 @@ fun PlayerScreen(
     var progress by remember { mutableFloatStateOf(0f) }
     var scrubbing by remember { mutableStateOf(false) }
 
-    fun revealControls() {
-        touchStamp++
-        showControls = true
-        fillScreen = false
-        viewState.layout?.let { session.applyFillScreen(it, false) }
+    fun setSystemBarsVisible(visible: Boolean) {
+        val act = context.findComponentActivity() ?: return
+        val win = act.window
+        val controller = WindowCompat.getInsetsController(win, win.decorView)
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (visible) {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        }
     }
 
-    fun enterFullScreenVideo() {
-        showControls = false
-        fillScreen = true
-        viewState.layout?.let { session.applyFillScreen(it, true) }
+    fun toggleHud() {
+        val next = !showControls
+        showControls = next
+        if (next) touchStamp++
+        setSystemBarsVisible(next)
     }
 
+    // Hide top & navigation bars on enter, restore when leaving PlayerScreen
     DisposableEffect(Unit) {
-        val act = context.findComponentActivity()
-        val win = act?.window
-        val controller = win?.let { WindowCompat.getInsetsController(it, it.decorView) }
-        controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller?.hide(WindowInsetsCompat.Type.systemBars())
+        setSystemBarsVisible(false)
         onDispose {
-            controller?.show(WindowInsetsCompat.Type.systemBars())
+            setSystemBarsVisible(true)
         }
     }
 
@@ -234,7 +240,6 @@ fun PlayerScreen(
                     errorCount = 0
                     errorStamp = 0L
                     status = ""
-                    viewState.layout?.let { session.applyFillScreen(it, fillScreen) }
                 }
                 MediaPlayer.Event.Buffering -> {
                     bufferingPct = event.buffering
@@ -259,64 +264,20 @@ fun PlayerScreen(
         }
     }
 
-    DisposableEffect(session) {
-        val owner = context.findComponentActivity()
-        val observer = LifecycleEventObserver { _, event ->
-            if (!session.released) {
-                when (event) {
-                    Lifecycle.Event.ON_STOP -> {
-                        viewState.stopped = true
-                        if (viewState.attached) {
-                            try {
-                                session.mediaPlayer.detachViews()
-                            } catch (_: Exception) {
-                            }
-                            viewState.attached = false
-                        }
-                    }
-                    Lifecycle.Event.ON_START -> {
-                        if (viewState.stopped) {
-                            viewState.stopped = false
-                            layoutKey++
-                        }
-                    }
-                    else -> {}
-                }
-            }
-        }
-        owner?.lifecycle?.addObserver(observer)
-        onDispose { owner?.lifecycle?.removeObserver(observer) }
-    }
-
-    LaunchedEffect(layoutKey) {
-        if (layoutKey > 0) {
-            delay(500)
-            if (!session.released) {
-                if (!live) {
-                    try {
-                        val t = session.mediaPlayer.time
-                        if (t > 0) resumeMs = t
-                    } catch (_: Exception) {
-                    }
-                }
-                errorCount = 0
-                restartKey++
-            }
-        }
-    }
-
-    LaunchedEffect(restartKey) {
+    LaunchedEffect(url, liveMs, restartKey) {
+        if (session.released) return@LaunchedEffect
         if (restartKey > 0) {
             withContext(Dispatchers.IO) {
                 try {
-                    session.mediaPlayer.stop()
+                    if (!session.released) session.mediaPlayer.stop()
                 } catch (_: Exception) {
                 }
             }
-            delay(600)
+            delay(400)
         }
         if (session.released) return@LaunchedEffect
         hasPlayed = false
+        bufferingPct = 0f
         val bufferMs = if (live) liveMs else movieSec * 1000
         val startSec = if (live) 0 else (resumeMs / 1000).toInt()
         session.start(url, live, bufferMs, startSec)
@@ -327,7 +288,7 @@ fun PlayerScreen(
             if (errorCount < 5) {
                 delay(4500)
                 errorCount++
-                if (!live) {
+                if (!live && !session.released) {
                     try {
                         val t = session.mediaPlayer.time
                         if (t > 0) resumeMs = t
@@ -380,6 +341,7 @@ fun PlayerScreen(
         if (showControls) {
             delay(6000)
             showControls = false
+            setSystemBarsVisible(false)
         }
     }
 
@@ -392,7 +354,10 @@ fun PlayerScreen(
         } catch (_: Exception) {
         }
         onDispose {
-            context.stopService(Intent(context, PlaybackService::class.java))
+            try {
+                context.stopService(Intent(context, PlaybackService::class.java))
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -444,7 +409,7 @@ fun PlayerScreen(
 
     fun reconnect() {
         errorCount = 0
-        if (!live) {
+        if (!live && !session.released) {
             try {
                 resumeMs = maxOf(session.mediaPlayer.time, 0L)
             } catch (_: Exception) {
@@ -454,64 +419,53 @@ fun PlayerScreen(
     }
 
     fun seekBy(deltaMs: Long) {
-        val mp = session.mediaPlayer
-        val len = mp.length
-        var target = maxOf(mp.time + deltaMs, 0L)
-        if (len > 2000) target = minOf(target, len - 1000)
-        mp.time = target
+        if (session.released) return
+        try {
+            val mp = session.mediaPlayer
+            val len = mp.length
+            var target = maxOf(mp.time + deltaMs, 0L)
+            if (len > 2000) target = minOf(target, len - 1000)
+            mp.time = target
+        } catch (_: Exception) {
+        }
     }
 
     fun togglePlay() {
-        val mp = session.mediaPlayer
-        if (mp.isPlaying) {
-            session.userPaused = true
-            mp.pause()
-        } else {
-            session.userPaused = false
-            mp.play()
+        if (session.released) return
+        try {
+            val mp = session.mediaPlayer
+            if (mp.isPlaying) {
+                session.userPaused = true
+                mp.pause()
+            } else {
+                session.userPaused = false
+                mp.play()
+            }
+        } catch (_: Exception) {
         }
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        key(layoutKey) {
-            AndroidView(
-                factory = { ctx ->
-                    VLCVideoLayout(ctx).also { layout ->
-                        viewState.layout = layout
-                        try {
-                            session.mediaPlayer.attachViews(layout, null, false, false)
-                            session.applyFillScreen(layout, fillScreen)
-                            viewState.attached = true
-                        } catch (_: Exception) {
-                            viewState.attached = false
-                        }
-                    }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-        }
+        AndroidView(
+            factory = { ctx ->
+                VLCVideoLayout(ctx).also { layout ->
+                    viewState.layout = layout
+                    session.attachIfNeeded(layout, viewState)
+                }
+            },
+            update = { layout ->
+                viewState.layout = layout
+                session.attachIfNeeded(layout, viewState)
+            },
+            modifier = Modifier.fillMaxSize()
+        )
 
+        // Single tap toggles controls & system bars on/off
         Box(
             Modifier
                 .fillMaxSize()
                 .pointerInput(Unit) {
-                    detectTapGestures(
-                        onTap = { enterFullScreenVideo() },
-                        onDoubleTap = { revealControls() }
-                    )
-                }
-                .pointerInput(Unit) {
-                    var downwardDrag = 0f
-                    detectVerticalDragGestures(
-                        onDragStart = { downwardDrag = 0f },
-                        onVerticalDrag = { _, dragAmount ->
-                            if (dragAmount > 0f) downwardDrag += dragAmount
-                        },
-                        onDragEnd = {
-                            if (downwardDrag > 60f) revealControls()
-                            downwardDrag = 0f
-                        }
-                    )
+                    detectTapGestures(onTap = { toggleHud() })
                 }
         )
 
@@ -571,7 +525,7 @@ fun PlayerScreen(
                     TextButton(onClick = { touchStamp++; reconnect() }) { Text("Reconnect", color = Color.White) }
                 }
                 Text(
-                    "Tap video to fill screen · Double-tap or swipe down for controls",
+                    "Tap once to hide/show controls",
                     color = Color.Gray,
                     fontSize = 11.sp
                 )
@@ -595,7 +549,10 @@ fun PlayerScreen(
                         touchStamp++
                     },
                     onValueChangeFinished = {
-                        session.mediaPlayer.position = progress
+                        try {
+                            if (!session.released) session.mediaPlayer.position = progress
+                        } catch (_: Exception) {
+                        }
                         scrubbing = false
                     }
                 )
@@ -614,7 +571,7 @@ fun PlayerScreen(
                     TextButton(onClick = { touchStamp++; onEnterPip() }) { Text("PiP", color = Color.White) }
                 }
                 Text(
-                    "VOD cache: ${movieSec} s · Tap video to fill screen · Double-tap or swipe down for time",
+                    "VOD cache: ${movieSec} s · Tap once to hide/show controls",
                     color = Color.Gray,
                     fontSize = 11.sp
                 )
