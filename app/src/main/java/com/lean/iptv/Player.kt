@@ -60,8 +60,9 @@ object PlayerHolder {
     var player: PlayerControl? = null
 }
 
-private val liveSteps = listOf(800, 1500, 2500, 4000, 5000, 6000, 8000) // milliseconds
-private val movieSteps = listOf(20, 35, 50, 75)                        // seconds
+// Tighter live buffer steps (0.5s to 4.0s) to keep live TV delay as low as possible
+private val liveSteps = listOf(500, 1000, 1500, 2500, 4000) // milliseconds
+private val movieSteps = listOf(20, 35, 50, 75)               // seconds
 
 private fun clock(ms: Long): String {
     val s = maxOf(ms, 0L) / 1000
@@ -91,7 +92,8 @@ class VlcSession(context: Context) : PlayerControl {
         context.applicationContext,
         arrayListOf(
             "--http-reconnect",
-            "--audio-language=eng,en"
+            "--audio-language=eng,en",
+            "--clock-jitter=0"
         )
     )
     val mediaPlayer = MediaPlayer(libVlc)
@@ -188,7 +190,8 @@ fun PlayerScreen(
     val session = remember(url) { VlcSession(context) }
     val viewState = remember(url) { ViewState() }
 
-    var liveMs by remember { mutableIntStateOf(prefs.getInt("live_buf_ms_v6", 5000)) }
+    // Default live buffer to 1500 ms (1.5 s) for lower live delay
+    var liveMs by remember { mutableIntStateOf(prefs.getInt("live_buf_ms_v7", 1500)) }
     var movieSec by remember { mutableIntStateOf(prefs.getInt("movie_buf_s_v3", 40)) }
     var restartKey by remember { mutableIntStateOf(0) }
     var resumeMs by remember { mutableLongStateOf(startPositionMs) }
@@ -280,7 +283,6 @@ fun PlayerScreen(
         }
     }
 
-    // Re-ensure playback stays running across PiP mode switches without destroying VLCVideoLayout
     LaunchedEffect(pipTick) {
         if (pipTick > 0 && !session.released) {
             viewState.layout?.let { session.attachOnce(it, viewState) }
@@ -304,7 +306,7 @@ fun PlayerScreen(
                 } catch (_: Exception) {
                 }
             }
-            delay(400)
+            delay(250)
         }
         if (session.released) return@LaunchedEffect
         hasPlayed = false
@@ -317,7 +319,7 @@ fun PlayerScreen(
     LaunchedEffect(errorStamp) {
         if (errorStamp != 0L) {
             if (errorCount < 5) {
-                delay(4500)
+                delay(3000)
                 errorCount++
                 if (!live && !session.released) {
                     try {
@@ -364,8 +366,8 @@ fun PlayerScreen(
 
                 if (live) {
                     val lastSign = maxOf(lastMove, lastBufferEvent)
-                    val limit = if (hasPlayed) 16_000L else 60_000L
-                    if (!session.userPaused && now - lastSign > limit && now - lastRecover > 25_000L) {
+                    val limit = if (hasPlayed) 12_000L else 45_000L
+                    if (!session.userPaused && now - lastSign > limit && now - lastRecover > 20_000L) {
                         lastRecover = now
                         lastMove = now
                         restartKey++
@@ -428,7 +430,7 @@ fun PlayerScreen(
         val found = liveSteps.indexOfFirst { it >= liveMs }
         val idx = if (found < 0) liveSteps.lastIndex else found
         liveMs = liveSteps[(idx + dir).coerceIn(0, liveSteps.lastIndex)]
-        prefs.edit().putInt("live_buf_ms_v6", liveMs).apply()
+        prefs.edit().putInt("live_buf_ms_v7", liveMs).apply()
         errorCount = 0
         restartKey++
     }
@@ -565,7 +567,7 @@ fun PlayerScreen(
                     TextButton(onClick = { touchStamp++; reconnect() }) { Text("Reconnect", color = Color.White) }
                 }
                 Text(
-                    "Tap once to hide/show controls",
+                    "0.5s–4.0s buffer · Tap Reconnect to jump closer to live",
                     color = Color.Gray,
                     fontSize = 11.sp
                 )
