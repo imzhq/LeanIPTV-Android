@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -33,12 +34,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 
 fun isUhd(key: String): Boolean =
     key.contains("4k") || key.contains("uhd") || key.contains("2160")
+
+private fun formatMin(ms: Long): String {
+    val totalMin = (ms / 60_000L).coerceAtLeast(0L)
+    val h = totalMin / 60
+    val m = totalMin % 60
+    return if (h > 0) "${h}h ${m}m" else "${m}m"
+}
 
 @Composable
 fun ListRow(text: String, onClick: () -> Unit) {
@@ -69,7 +78,15 @@ fun LoginScreen(state: AppState, onLogin: () -> Unit) {
         OutlinedTextField(
             value = state.host,
             onValueChange = { state.host = it },
-            label = { Text("URL to Xtream server") },
+            label = { Text("Private / Primary Xtream URL") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            modifier = Modifier.fillMaxWidth()
+        )
+        OutlinedTextField(
+            value = state.backupHost,
+            onValueChange = { state.backupHost = it },
+            label = { Text("Public / Backup Xtream URL (optional)") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             modifier = Modifier.fillMaxWidth()
@@ -107,13 +124,14 @@ fun LoginScreen(state: AppState, onLogin: () -> Unit) {
     }
 }
 
-// MARK: Home (tabs, search, categories)
+// MARK: Home (continue watching, tabs, search, categories)
 
 @Composable
 fun HomeScreen(
     state: AppState,
     onCategory: (Category) -> Unit,
     onItem: (Item) -> Unit,
+    onContinue: (ContinueEntry) -> Unit,
     onLogout: () -> Unit
 ) {
     val kind = state.kind
@@ -152,7 +170,44 @@ fun HomeScreen(
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f)
             )
+            if (state.backupHost.isNotBlank()) {
+                TextButton(onClick = { state.swapHosts() }) {
+                    Text("Swap URL", color = Color.LightGray)
+                }
+            }
             TextButton(onClick = onLogout) { Text("Log out", color = Color.Red) }
+        }
+
+        if (q.isEmpty() && state.continueWatching.isNotEmpty()) {
+            Text("CONTINUE WATCHING", color = Color.Gray, fontSize = 13.sp)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(state.continueWatching, key = { it.id }) { entry ->
+                    Column(
+                        Modifier
+                            .size(width = 180.dp, height = 74.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF262626))
+                            .clickable { onContinue(entry) }
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            entry.title,
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val sub = if (entry.durationMs > 0L) {
+                            "${formatMin(entry.positionMs)} / ${formatMin(entry.durationMs)}"
+                        } else {
+                            "Resume at ${formatMin(entry.positionMs)}"
+                        }
+                        Text(sub, color = Color.LightGray, fontSize = 11.sp, maxLines = 1)
+                    }
+                }
+            }
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -176,7 +231,22 @@ fun HomeScreen(
             modifier = Modifier.fillMaxWidth()
         )
 
-        if (kind != Kind.LIVE) {
+        if (kind == Kind.LIVE) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Live cache:", color = Color.Gray, fontSize = 12.sp)
+                for (sec in listOf(2, 5, 7)) {
+                    val ms = sec * 1000
+                    FilterChip(
+                        selected = state.liveBufferMs == ms,
+                        onClick = { state.setLiveBuffer(ms) },
+                        label = { Text("${sec}s") }
+                    )
+                }
+            }
+        } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Data saver", color = Color.White)
@@ -344,5 +414,3 @@ fun EpisodesScreen(state: AppState, series: Item, onEpisode: (Episode) -> Unit) 
         }
     }
 }
-
-// END OF FILE
