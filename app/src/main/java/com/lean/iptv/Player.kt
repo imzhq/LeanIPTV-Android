@@ -12,6 +12,7 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -41,6 +42,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.Dispatchers
@@ -80,13 +84,13 @@ private fun Context.findComponentActivity(): ComponentActivity? {
     return null
 }
 
-private class ViewState {
+class ViewState {
     var layout: VLCVideoLayout? = null
     var attached = false
     var stopped = false
 }
 
-private class VlcSession(context: Context) : PlayerControl {
+class VlcSession(context: Context) : PlayerControl {
     val libVlc = LibVLC(
         context.applicationContext,
         arrayListOf(
@@ -125,6 +129,23 @@ private class VlcSession(context: Context) : PlayerControl {
         mediaPlayer.media = media
         media.release()
         mediaPlayer.play()
+    }
+
+    fun applyFillScreen(layout: VLCVideoLayout, fill: Boolean) {
+        try {
+            val dm = layout.context.resources.displayMetrics
+            val w = dm.widthPixels
+            val h = dm.heightPixels
+            if (w <= 0 || h <= 0) return
+            if (fill) {
+                mediaPlayer.setScale(0f)
+                mediaPlayer.setAspectRatio("$w:$h")
+            } else {
+                mediaPlayer.setAspectRatio(null)
+                mediaPlayer.setScale(0f)
+            }
+        } catch (_: Exception) {
+        }
     }
 
     fun release() {
@@ -170,7 +191,9 @@ fun PlayerScreen(
     var errorStamp by remember { mutableLongStateOf(0L) }
     var errorCount by remember { mutableIntStateOf(0) }
     var status by remember { mutableStateOf("") }
-    var showControls by remember { mutableStateOf(true) }
+
+    var fillScreen by remember { mutableStateOf(true) }
+    var showControls by remember { mutableStateOf(false) }
     var touchStamp by remember { mutableIntStateOf(0) }
     var playing by remember { mutableStateOf(false) }
     var timeMs by remember { mutableLongStateOf(0L) }
@@ -178,9 +201,28 @@ fun PlayerScreen(
     var progress by remember { mutableFloatStateOf(0f) }
     var scrubbing by remember { mutableStateOf(false) }
 
-    fun touch() {
+    fun revealControls() {
         touchStamp++
         showControls = true
+        fillScreen = false
+        viewState.layout?.let { session.applyFillScreen(it, false) }
+    }
+
+    fun enterFullScreenVideo() {
+        showControls = false
+        fillScreen = true
+        viewState.layout?.let { session.applyFillScreen(it, true) }
+    }
+
+    DisposableEffect(Unit) {
+        val act = context.findComponentActivity()
+        val win = act?.window
+        val controller = win?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller?.hide(WindowInsetsCompat.Type.systemBars())
+        onDispose {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+        }
     }
 
     DisposableEffect(session) {
@@ -192,6 +234,7 @@ fun PlayerScreen(
                     errorCount = 0
                     errorStamp = 0L
                     status = ""
+                    viewState.layout?.let { session.applyFillScreen(it, fillScreen) }
                 }
                 MediaPlayer.Event.Buffering -> {
                     bufferingPct = event.buffering
@@ -298,7 +341,6 @@ fun PlayerScreen(
         }
     }
 
-    // Progress & stall recovery: live TV restarts after a real freeze; VOD lets VLC keep buffering
     LaunchedEffect(session) {
         var lastTime = -1L
         var lastMove = SystemClock.elapsedRealtime()
@@ -336,7 +378,7 @@ fun PlayerScreen(
 
     LaunchedEffect(touchStamp, showControls) {
         if (showControls) {
-            delay(5000)
+            delay(6000)
             showControls = false
         }
     }
@@ -438,6 +480,7 @@ fun PlayerScreen(
                         viewState.layout = layout
                         try {
                             session.mediaPlayer.attachViews(layout, null, false, false)
+                            session.applyFillScreen(layout, fillScreen)
                             viewState.attached = true
                         } catch (_: Exception) {
                             viewState.attached = false
@@ -452,9 +495,23 @@ fun PlayerScreen(
             Modifier
                 .fillMaxSize()
                 .pointerInput(Unit) {
-                    detectTapGestures {
-                        if (showControls) showControls = false else touch()
-                    }
+                    detectTapGestures(
+                        onTap = { enterFullScreenVideo() },
+                        onDoubleTap = { revealControls() }
+                    )
+                }
+                .pointerInput(Unit) {
+                    var downwardDrag = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { downwardDrag = 0f },
+                        onVerticalDrag = { _, dragAmount ->
+                            if (dragAmount > 0f) downwardDrag += dragAmount
+                        },
+                        onDragEnd = {
+                            if (downwardDrag > 60f) revealControls()
+                            downwardDrag = 0f
+                        }
+                    )
                 }
         )
 
@@ -495,7 +552,7 @@ fun PlayerScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(title, color = Color.White, maxLines = 1, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { touch(); onEnterPip() }) { Text("PiP", color = Color.White) }
+                    TextButton(onClick = { touchStamp++; onEnterPip() }) { Text("PiP", color = Color.White) }
                 }
             }
 
@@ -509,12 +566,12 @@ fun PlayerScreen(
             ) {
                 Text("Live buffer: ${liveMs / 1000.0} s", color = Color.White, fontSize = 13.sp)
                 Row {
-                    TextButton(onClick = { touch(); stepLive(-1) }) { Text("Lower delay", color = Color.White) }
-                    TextButton(onClick = { touch(); stepLive(1) }) { Text("More stable", color = Color.White) }
-                    TextButton(onClick = { touch(); reconnect() }) { Text("Reconnect", color = Color.White) }
+                    TextButton(onClick = { touchStamp++; stepLive(-1) }) { Text("Lower delay", color = Color.White) }
+                    TextButton(onClick = { touchStamp++; stepLive(1) }) { Text("More stable", color = Color.White) }
+                    TextButton(onClick = { touchStamp++; reconnect() }) { Text("Reconnect", color = Color.White) }
                 }
                 Text(
-                    "Lower = closer to live. Raise it if the picture stutters. Reconnect jumps back to live.",
+                    "Tap video to fill screen · Double-tap or swipe down for controls",
                     color = Color.Gray,
                     fontSize = 11.sp
                 )
@@ -547,17 +604,17 @@ fun PlayerScreen(
                     Text(clock(lengthMs), color = Color.White, fontSize = 12.sp)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { touch(); seekBy(-30_000L) }) { Text("-30 s", color = Color.White) }
-                    TextButton(onClick = { touch(); togglePlay() }) {
+                    TextButton(onClick = { touchStamp++; seekBy(-30_000L) }) { Text("-30 s", color = Color.White) }
+                    TextButton(onClick = { touchStamp++; togglePlay() }) {
                         Text(if (playing) "Pause" else "Play", color = Color.White)
                     }
-                    TextButton(onClick = { touch(); seekBy(30_000L) }) { Text("+30 s", color = Color.White) }
-                    TextButton(onClick = { touch(); stepMovie(-1) }) { Text("Cache -", color = Color.White) }
-                    TextButton(onClick = { touch(); stepMovie(1) }) { Text("Cache +", color = Color.White) }
-                    TextButton(onClick = { touch(); onEnterPip() }) { Text("PiP", color = Color.White) }
+                    TextButton(onClick = { touchStamp++; seekBy(30_000L) }) { Text("+30 s", color = Color.White) }
+                    TextButton(onClick = { touchStamp++; stepMovie(-1) }) { Text("Cache -", color = Color.White) }
+                    TextButton(onClick = { touchStamp++; stepMovie(1) }) { Text("Cache +", color = Color.White) }
+                    TextButton(onClick = { touchStamp++; onEnterPip() }) { Text("PiP", color = Color.White) }
                 }
                 Text(
-                    "VOD cache: ${movieSec} s (tap Cache + on a train if movies/shows buffer)",
+                    "VOD cache: ${movieSec} s · Tap video to fill screen · Double-tap or swipe down for time",
                     color = Color.Gray,
                     fontSize = 11.sp
                 )
