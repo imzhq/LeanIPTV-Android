@@ -60,14 +60,12 @@ object PlayerHolder {
     var player: PlayerControl? = null
 }
 
-// Tighter live buffer steps (0.5s to 4.0s) to keep live TV delay as low as possible
-private val liveSteps = listOf(500, 1000, 1500, 2500, 4000) // milliseconds
-private val movieSteps = listOf(20, 35, 50, 75)               // seconds
+// Low-latency live buffer steps (down to 250 ms)
+private val liveSteps = listOf(250, 500, 1000, 1500, 2500) // milliseconds
+private val movieSteps = listOf(20, 35, 50, 75)            // seconds
 
-// The three stream formats we can ask the provider for, to find which has the lowest delay
 private val formatNames = listOf(".ts", ".m3u8 (HLS)", "no extension")
 
-// The app gives us  .../live/USER/PASS/ID.ts  and we derive the other forms from it
 private fun liveVariant(url: String, mode: Int): String {
     if (mode == 0) return url
     val base = url.removeSuffix(".ts")
@@ -109,7 +107,10 @@ class VlcSession(context: Context) : PlayerControl {
         arrayListOf(
             "--http-reconnect",
             "--audio-language=eng,en",
-            "--clock-jitter=0"
+            "--clock-jitter=0",
+            "--avcodec-hurry-up",
+            "--drop-late-frames",
+            "--skip-frames"
         )
     )
     val mediaPlayer = MediaPlayer(libVlc)
@@ -144,12 +145,15 @@ class VlcSession(context: Context) : PlayerControl {
         userPaused = false
         try {
             val media = Media(libVlc, Uri.parse(url)).apply {
-                setHWDecoderEnabled(true, false)
+                setHWDecoderEnabled(true, true)
                 addOption(":network-caching=$bufferMs")
                 addOption(":http-reconnect")
                 addOption(":audio-language=eng,en")
                 if (live) {
                     addOption(":live-caching=$bufferMs")
+                    addOption(":clock-jitter=0")
+                    addOption(":avcodec-hurry-up")
+                    addOption(":drop-late-frames")
                 } else {
                     addOption(":file-caching=$bufferMs")
                     if (startSec > 0) addOption(":start-time=$startSec")
@@ -206,8 +210,8 @@ fun PlayerScreen(
     val session = remember(url) { VlcSession(context) }
     val viewState = remember(url) { ViewState() }
 
-    // Default live buffer to 1500 ms (1.5 s) for lower live delay
-    var liveMs by remember { mutableIntStateOf(prefs.getInt("live_buf_ms_v7", 1500)) }
+    // Start low at 500 ms for live TV
+    var liveMs by remember { mutableIntStateOf(prefs.getInt("live_buf_ms_v9", 500)) }
     var movieSec by remember { mutableIntStateOf(prefs.getInt("movie_buf_s_v3", 40)) }
     var liveFmt by remember { mutableIntStateOf(prefs.getInt("live_fmt_v1", 0).coerceIn(0, 2)) }
     var restartKey by remember { mutableIntStateOf(0) }
@@ -314,7 +318,7 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(url, liveMs, restartKey) {
+    LaunchedEffect(url, liveMs, liveFmt, restartKey) {
         if (session.released) return@LaunchedEffect
         if (restartKey > 0) {
             withContext(Dispatchers.IO) {
@@ -323,7 +327,7 @@ fun PlayerScreen(
                 } catch (_: Exception) {
                 }
             }
-            delay(250)
+            delay(150)
         }
         if (session.released) return@LaunchedEffect
         hasPlayed = false
@@ -337,7 +341,7 @@ fun PlayerScreen(
     LaunchedEffect(errorStamp) {
         if (errorStamp != 0L) {
             if (errorCount < 5) {
-                delay(3000)
+                delay(2500)
                 errorCount++
                 if (!live && !session.released) {
                     try {
@@ -384,8 +388,8 @@ fun PlayerScreen(
 
                 if (live) {
                     val lastSign = maxOf(lastMove, lastBufferEvent)
-                    val limit = if (hasPlayed) 12_000L else 45_000L
-                    if (!session.userPaused && now - lastSign > limit && now - lastRecover > 20_000L) {
+                    val limit = if (hasPlayed) 10_000L else 35_000L
+                    if (!session.userPaused && now - lastSign > limit && now - lastRecover > 15_000L) {
                         lastRecover = now
                         lastMove = now
                         restartKey++
@@ -448,7 +452,7 @@ fun PlayerScreen(
         val found = liveSteps.indexOfFirst { it >= liveMs }
         val idx = if (found < 0) liveSteps.lastIndex else found
         liveMs = liveSteps[(idx + dir).coerceIn(0, liveSteps.lastIndex)]
-        prefs.edit().putInt("live_buf_ms_v7", liveMs).apply()
+        prefs.edit().putInt("live_buf_ms_v9", liveMs).apply()
         errorCount = 0
         restartKey++
     }
@@ -592,7 +596,7 @@ fun PlayerScreen(
                 Row {
                     TextButton(onClick = { touchStamp++; stepLive(-1) }) { Text("Lower delay", color = Color.White) }
                     TextButton(onClick = { touchStamp++; stepLive(1) }) { Text("More stable", color = Color.White) }
-                    TextButton(onClick = { touchStamp++; reconnect() }) { Text("Reconnect", color = Color.White) }
+                    TextButton(onClick = { touchStamp++; reconnect() }) { Text("Snap live", color = Color.White) }
                 }
                 Row {
                     TextButton(onClick = { touchStamp++; cycleFormat() }) {
@@ -600,7 +604,7 @@ fun PlayerScreen(
                     }
                 }
                 Text(
-                    "Switch format, wait 20 s, then compare with a real clock",
+                    "250ms–2.5s buffer · Tap Snap live to drop drifted buffer",
                     color = Color.Gray,
                     fontSize = 11.sp
                 )
