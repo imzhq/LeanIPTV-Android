@@ -60,17 +60,19 @@ object PlayerHolder {
     var player: PlayerControl? = null
 }
 
-// Live buffer steps in milliseconds. Lower = closer to live, but the picture may stutter.
-private val liveSteps = listOf(200, 300, 500, 800, 1200, 2000, 4000)
-private val movieSteps = listOf(20, 35, 50, 75)   // seconds
+// Steady low-latency buffer steps (ms) for live TV
+private val liveSteps = listOf(600, 1000, 1500, 2500, 4000)
+
+// Default VOD cache (seconds) for smoother playback on lower / walking speeds
+private const val DEFAULT_VOD_CACHE_SEC = 60
 
 // Playback speed used by the Catch up button
 private const val CATCH_UP_RATE = 1.3f
 
-// The three stream formats we can ask the provider for, to find which has the lowest delay
+// The three stream formats we can toggle between
 private val formatNames = listOf(".ts", ".m3u8 (HLS)", "no extension")
 
-// The app gives us  .../live/USER/PASS/ID.ts  and we derive the other forms from it
+// Derives alternate live stream variants from .../live/USER/PASS/ID.ts
 private fun liveVariant(url: String, mode: Int): String {
     if (mode == 0) return url
     val base = url.removeSuffix(".ts")
@@ -113,7 +115,9 @@ class VlcSession(context: Context) : PlayerControl {
             "--http-reconnect",
             "--audio-language=eng,en",
             "--clock-jitter=0",
-            "--clock-synchro=0"
+            "--clock-synchro=0",
+            "--adaptive-maxwidth=1280",
+            "--adaptive-maxheight=720"
         )
     )
     val mediaPlayer = MediaPlayer(libVlc)
@@ -152,9 +156,10 @@ class VlcSession(context: Context) : PlayerControl {
                 addOption(":network-caching=$bufferMs")
                 addOption(":http-reconnect")
                 addOption(":audio-language=eng,en")
+                addOption(":adaptive-maxwidth=1280")
+                addOption(":adaptive-maxheight=720")
                 if (live) {
                     addOption(":live-caching=$bufferMs")
-                    // The same two options the iPhone live player used
                     addOption(":clock-jitter=0")
                     addOption(":clock-synchro=0")
                 } else {
@@ -213,9 +218,8 @@ fun PlayerScreen(
     val session = remember(url) { VlcSession(context) }
     val viewState = remember(url) { ViewState() }
 
-    // New saved name, so the lower default (0.5 s) applies even if you saved 1.5 s before
-    var liveMs by remember { mutableIntStateOf(prefs.getInt("live_buf_ms_v8", 500)) }
-    var movieSec by remember { mutableIntStateOf(prefs.getInt("movie_buf_s_v3", 40)) }
+    var liveMs by remember { mutableIntStateOf(prefs.getInt("live_buf_ms_v10", 1000)) }
+    val movieSec = DEFAULT_VOD_CACHE_SEC
     var liveFmt by remember { mutableIntStateOf(prefs.getInt("live_fmt_v1", 0).coerceIn(0, 2)) }
     var restartKey by remember { mutableIntStateOf(0) }
     var resumeMs by remember { mutableLongStateOf(startPositionMs) }
@@ -289,7 +293,6 @@ fun PlayerScreen(
                 MediaPlayer.Event.Buffering -> {
                     bufferingPct = event.buffering
                     lastBufferEvent = SystemClock.elapsedRealtime()
-                    // The picture stalled while catching up: there is no more waiting video, so go back to normal speed
                     if (live && catchUp && hasPlayed && event.buffering < 100f) {
                         try {
                             session.mediaPlayer.setRate(1.0f)
@@ -331,7 +334,7 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(url, liveMs, restartKey) {
+    LaunchedEffect(url, liveMs, liveFmt, restartKey) {
         if (session.released) return@LaunchedEffect
         if (restartKey > 0) {
             withContext(Dispatchers.IO) {
@@ -400,7 +403,6 @@ fun PlayerScreen(
                     lastMove = now
                 }
 
-                // Every half second at 1.3x speed gains 0.15 s on the live picture
                 if (live && catchUp && mp.isPlaying) {
                     gainedMs += ((CATCH_UP_RATE - 1f) * 500f).toLong()
                 }
@@ -476,7 +478,7 @@ fun PlayerScreen(
         val found = liveSteps.indexOfFirst { it >= liveMs }
         val idx = if (found < 0) liveSteps.lastIndex else found
         liveMs = liveSteps[(idx + dir).coerceIn(0, liveSteps.lastIndex)]
-        prefs.edit().putInt("live_buf_ms_v8", liveMs).apply()
+        prefs.edit().putInt("live_buf_ms_v10", liveMs).apply()
         errorCount = 0
         restartKey++
     }
@@ -502,20 +504,6 @@ fun PlayerScreen(
             }
         } catch (_: Exception) {
         }
-    }
-
-    fun stepMovie(dir: Int) {
-        try {
-            val t = session.mediaPlayer.time
-            if (t > 0L) resumeMs = t
-        } catch (_: Exception) {
-        }
-        val found = movieSteps.indexOfFirst { it >= movieSec }
-        val idx = if (found < 0) movieSteps.lastIndex else found
-        movieSec = movieSteps[(idx + dir).coerceIn(0, movieSteps.lastIndex)]
-        prefs.edit().putInt("movie_buf_s_v3", movieSec).apply()
-        errorCount = 0
-        restartKey++
     }
 
     fun reconnect() {
@@ -650,7 +638,7 @@ fun PlayerScreen(
                     }
                 }
                 Text(
-                    "Catch up plays faster until the picture stalls. Compare with a real clock.",
+                    "Tap once to hide/show controls",
                     color = Color.Gray,
                     fontSize = 11.sp
                 )
@@ -694,15 +682,8 @@ fun PlayerScreen(
                         Text(if (playing) "Pause" else "Play", color = Color.White)
                     }
                     TextButton(onClick = { touchStamp++; seekBy(30_000L) }) { Text("+30 s", color = Color.White) }
-                    TextButton(onClick = { touchStamp++; stepMovie(-1) }) { Text("Cache -", color = Color.White) }
-                    TextButton(onClick = { touchStamp++; stepMovie(1) }) { Text("Cache +", color = Color.White) }
                     TextButton(onClick = { touchStamp++; onEnterPip() }) { Text("PiP", color = Color.White) }
                 }
-                Text(
-                    "VOD cache: ${movieSec} s · Tap once to hide/show controls",
-                    color = Color.Gray,
-                    fontSize = 11.sp
-                )
             }
         }
     }
