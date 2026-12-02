@@ -63,8 +63,8 @@ object PlayerHolder {
 // Steady low-latency buffer steps (ms) for live TV
 private val liveSteps = listOf(600, 1000, 1500, 2500, 4000)
 
-// Default VOD cache (seconds) for smoother playback on lower / walking speeds
-private const val DEFAULT_VOD_CACHE_SEC = 60
+// Fast-start VOD cache (seconds) so movies & shows begin playing quickly
+private const val FAST_VOD_CACHE_SEC = 10
 
 // Playback speed used by the Catch up button
 private const val CATCH_UP_RATE = 1.3f
@@ -156,14 +156,14 @@ class VlcSession(context: Context) : PlayerControl {
                 addOption(":network-caching=$bufferMs")
                 addOption(":http-reconnect")
                 addOption(":audio-language=eng,en")
-                addOption(":adaptive-maxwidth=1280")
-                addOption(":adaptive-maxheight=720")
                 if (live) {
                     addOption(":live-caching=$bufferMs")
                     addOption(":clock-jitter=0")
                     addOption(":clock-synchro=0")
                 } else {
                     addOption(":file-caching=$bufferMs")
+                    addOption(":adaptive-maxwidth=1280")
+                    addOption(":adaptive-maxheight=720")
                     if (startSec > 0) addOption(":start-time=$startSec")
                 }
             }
@@ -219,7 +219,7 @@ fun PlayerScreen(
     val viewState = remember(url) { ViewState() }
 
     var liveMs by remember { mutableIntStateOf(prefs.getInt("live_buf_ms_v10", 1000)) }
-    val movieSec = DEFAULT_VOD_CACHE_SEC
+    val movieSec = FAST_VOD_CACHE_SEC
     var liveFmt by remember { mutableIntStateOf(prefs.getInt("live_fmt_v1", 0).coerceIn(0, 2)) }
     var restartKey by remember { mutableIntStateOf(0) }
     var resumeMs by remember { mutableLongStateOf(startPositionMs) }
