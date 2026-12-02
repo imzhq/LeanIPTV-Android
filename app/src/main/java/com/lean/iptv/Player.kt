@@ -60,7 +60,6 @@ object PlayerHolder {
     var player: PlayerControl? = null
 }
 
-// Low-latency live buffer steps (down to 250 ms)
 private val liveSteps = listOf(250, 500, 1000, 1500, 2500) // milliseconds
 private val movieSteps = listOf(20, 35, 50, 75)            // seconds
 
@@ -107,10 +106,8 @@ class VlcSession(context: Context) : PlayerControl {
         arrayListOf(
             "--http-reconnect",
             "--audio-language=eng,en",
-            "--clock-jitter=0",
-            "--avcodec-hurry-up",
-            "--drop-late-frames",
-            "--skip-frames"
+            "--no-stats",
+            "--no-video-title-show"
         )
     )
     val mediaPlayer = MediaPlayer(libVlc)
@@ -145,15 +142,15 @@ class VlcSession(context: Context) : PlayerControl {
         userPaused = false
         try {
             val media = Media(libVlc, Uri.parse(url)).apply {
-                setHWDecoderEnabled(true, true)
+                setHWDecoderEnabled(true, false)
                 addOption(":network-caching=$bufferMs")
                 addOption(":http-reconnect")
                 addOption(":audio-language=eng,en")
                 if (live) {
                     addOption(":live-caching=$bufferMs")
-                    addOption(":clock-jitter=0")
-                    addOption(":avcodec-hurry-up")
-                    addOption(":drop-late-frames")
+                    if (url.endsWith(".ts", ignoreCase = true)) {
+                        addOption(":demux=ts")
+                    }
                 } else {
                     addOption(":file-caching=$bufferMs")
                     if (startSec > 0) addOption(":start-time=$startSec")
@@ -210,7 +207,6 @@ fun PlayerScreen(
     val session = remember(url) { VlcSession(context) }
     val viewState = remember(url) { ViewState() }
 
-    // Start low at 500 ms for live TV
     var liveMs by remember { mutableIntStateOf(prefs.getInt("live_buf_ms_v9", 500)) }
     var movieSec by remember { mutableIntStateOf(prefs.getInt("movie_buf_s_v3", 40)) }
     var liveFmt by remember { mutableIntStateOf(prefs.getInt("live_fmt_v1", 0).coerceIn(0, 2)) }
@@ -327,7 +323,7 @@ fun PlayerScreen(
                 } catch (_: Exception) {
                 }
             }
-            delay(150)
+            delay(200)
         }
         if (session.released) return@LaunchedEffect
         hasPlayed = false
@@ -341,7 +337,7 @@ fun PlayerScreen(
     LaunchedEffect(errorStamp) {
         if (errorStamp != 0L) {
             if (errorCount < 5) {
-                delay(2500)
+                delay(3000)
                 errorCount++
                 if (!live && !session.released) {
                     try {
@@ -388,8 +384,8 @@ fun PlayerScreen(
 
                 if (live) {
                     val lastSign = maxOf(lastMove, lastBufferEvent)
-                    val limit = if (hasPlayed) 10_000L else 35_000L
-                    if (!session.userPaused && now - lastSign > limit && now - lastRecover > 15_000L) {
+                    val limit = if (hasPlayed) 12_000L else 45_000L
+                    if (!session.userPaused && now - lastSign > limit && now - lastRecover > 20_000L) {
                         lastRecover = now
                         lastMove = now
                         restartKey++
@@ -596,7 +592,7 @@ fun PlayerScreen(
                 Row {
                     TextButton(onClick = { touchStamp++; stepLive(-1) }) { Text("Lower delay", color = Color.White) }
                     TextButton(onClick = { touchStamp++; stepLive(1) }) { Text("More stable", color = Color.White) }
-                    TextButton(onClick = { touchStamp++; reconnect() }) { Text("Snap live", color = Color.White) }
+                    TextButton(onClick = { touchStamp++; reconnect() }) { Text("Reconnect", color = Color.White) }
                 }
                 Row {
                     TextButton(onClick = { touchStamp++; cycleFormat() }) {
@@ -604,7 +600,7 @@ fun PlayerScreen(
                     }
                 }
                 Text(
-                    "250ms–2.5s buffer · Tap Snap live to drop drifted buffer",
+                    "Switch format, wait 20 s, then compare with a real clock",
                     color = Color.Gray,
                     fontSize = 11.sp
                 )
@@ -661,5 +657,3 @@ fun PlayerScreen(
         }
     }
 }
-
-// END OF FILE
