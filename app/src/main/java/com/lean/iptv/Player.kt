@@ -64,6 +64,22 @@ object PlayerHolder {
 private val liveSteps = listOf(500, 1000, 1500, 2500, 4000) // milliseconds
 private val movieSteps = listOf(20, 35, 50, 75)               // seconds
 
+// The three stream formats we can ask the provider for, to find which has the lowest delay
+private val formatNames = listOf(".ts", ".m3u8 (HLS)", "no extension")
+
+// The app gives us  .../live/USER/PASS/ID.ts  and we derive the other forms from it
+private fun liveVariant(url: String, mode: Int): String {
+    if (mode == 0) return url
+    val base = url.removeSuffix(".ts")
+    return when (mode) {
+        1 -> "$base.m3u8"
+        else -> {
+            val i = base.lastIndexOf("/live/")
+            if (i >= 0) base.substring(0, i) + "/" + base.substring(i + 6) else base
+        }
+    }
+}
+
 private fun clock(ms: Long): String {
     val s = maxOf(ms, 0L) / 1000
     val h = s / 3600
@@ -193,6 +209,7 @@ fun PlayerScreen(
     // Default live buffer to 1500 ms (1.5 s) for lower live delay
     var liveMs by remember { mutableIntStateOf(prefs.getInt("live_buf_ms_v7", 1500)) }
     var movieSec by remember { mutableIntStateOf(prefs.getInt("movie_buf_s_v3", 40)) }
+    var liveFmt by remember { mutableIntStateOf(prefs.getInt("live_fmt_v1", 0).coerceIn(0, 2)) }
     var restartKey by remember { mutableIntStateOf(0) }
     var resumeMs by remember { mutableLongStateOf(startPositionMs) }
     var hasPlayed by remember { mutableStateOf(false) }
@@ -313,7 +330,8 @@ fun PlayerScreen(
         bufferingPct = 0f
         val bufferMs = if (live) liveMs else movieSec * 1000
         val startSec = if (live) 0 else (resumeMs / 1000).toInt()
-        session.start(url, live, bufferMs, startSec)
+        val playUrl = if (live) liveVariant(url, liveFmt) else url
+        session.start(playUrl, live, bufferMs, startSec)
     }
 
     LaunchedEffect(errorStamp) {
@@ -432,6 +450,15 @@ fun PlayerScreen(
         liveMs = liveSteps[(idx + dir).coerceIn(0, liveSteps.lastIndex)]
         prefs.edit().putInt("live_buf_ms_v7", liveMs).apply()
         errorCount = 0
+        restartKey++
+    }
+
+    fun cycleFormat() {
+        liveFmt = (liveFmt + 1) % 3
+        prefs.edit().putInt("live_fmt_v1", liveFmt).apply()
+        errorCount = 0
+        errorStamp = 0L
+        status = ""
         restartKey++
     }
 
@@ -561,13 +588,19 @@ fun PlayerScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text("Live buffer: ${liveMs / 1000.0} s", color = Color.White, fontSize = 13.sp)
+                Text("Stream format: ${formatNames[liveFmt]}", color = Color.Yellow, fontSize = 12.sp)
                 Row {
                     TextButton(onClick = { touchStamp++; stepLive(-1) }) { Text("Lower delay", color = Color.White) }
                     TextButton(onClick = { touchStamp++; stepLive(1) }) { Text("More stable", color = Color.White) }
                     TextButton(onClick = { touchStamp++; reconnect() }) { Text("Reconnect", color = Color.White) }
                 }
+                Row {
+                    TextButton(onClick = { touchStamp++; cycleFormat() }) {
+                        Text("Switch format", color = Color.White)
+                    }
+                }
                 Text(
-                    "0.5s–4.0s buffer · Tap Reconnect to jump closer to live",
+                    "Switch format, wait 20 s, then compare with a real clock",
                     color = Color.Gray,
                     fontSize = 11.sp
                 )
@@ -624,3 +657,5 @@ fun PlayerScreen(
         }
     }
 }
+
+// END OF FILE
