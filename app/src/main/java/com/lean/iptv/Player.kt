@@ -60,11 +60,17 @@ object PlayerHolder {
     var player: PlayerControl? = null
 }
 
-private val liveSteps = listOf(250, 500, 1000, 1500, 2500) // milliseconds
-private val movieSteps = listOf(20, 35, 50, 75)            // seconds
+// Live buffer steps in milliseconds. Lower = closer to live, but the picture may stutter.
+private val liveSteps = listOf(200, 300, 500, 800, 1200, 2000, 4000)
+private val movieSteps = listOf(20, 35, 50, 75)   // seconds
 
+// Playback speed used by the Catch up button
+private const val CATCH_UP_RATE = 1.3f
+
+// The three stream formats we can ask the provider for, to find which has the lowest delay
 private val formatNames = listOf(".ts", ".m3u8 (HLS)", "no extension")
 
+// The app gives us  .../live/USER/PASS/ID.ts  and we derive the other forms from it
 private fun liveVariant(url: String, mode: Int): String {
     if (mode == 0) return url
     val base = url.removeSuffix(".ts")
@@ -106,8 +112,8 @@ class VlcSession(context: Context) : PlayerControl {
         arrayListOf(
             "--http-reconnect",
             "--audio-language=eng,en",
-            "--no-stats",
-            "--no-video-title-show"
+            "--clock-jitter=0",
+            "--clock-synchro=0"
         )
     )
     val mediaPlayer = MediaPlayer(libVlc)
@@ -148,9 +154,9 @@ class VlcSession(context: Context) : PlayerControl {
                 addOption(":audio-language=eng,en")
                 if (live) {
                     addOption(":live-caching=$bufferMs")
-                    if (url.endsWith(".ts", ignoreCase = true)) {
-                        addOption(":demux=ts")
-                    }
+                    // The same two options the iPhone live player used
+                    addOption(":clock-jitter=0")
+                    addOption(":clock-synchro=0")
                 } else {
                     addOption(":file-caching=$bufferMs")
                     if (startSec > 0) addOption(":start-time=$startSec")
@@ -207,7 +213,8 @@ fun PlayerScreen(
     val session = remember(url) { VlcSession(context) }
     val viewState = remember(url) { ViewState() }
 
-    var liveMs by remember { mutableIntStateOf(prefs.getInt("live_buf_ms_v9", 500)) }
+    // New saved name, so the lower default (0.5 s) applies even if you saved 1.5 s before
+    var liveMs by remember { mutableIntStateOf(prefs.getInt("live_buf_ms_v8", 500)) }
     var movieSec by remember { mutableIntStateOf(prefs.getInt("movie_buf_s_v3", 40)) }
     var liveFmt by remember { mutableIntStateOf(prefs.getInt("live_fmt_v1", 0).coerceIn(0, 2)) }
     var restartKey by remember { mutableIntStateOf(0) }
@@ -218,6 +225,8 @@ fun PlayerScreen(
     var errorStamp by remember { mutableLongStateOf(0L) }
     var errorCount by remember { mutableIntStateOf(0) }
     var status by remember { mutableStateOf("") }
+    var catchUp by remember { mutableStateOf(false) }
+    var gainedMs by remember { mutableLongStateOf(0L) }
 
     var showControls by remember { mutableStateOf(false) }
     var touchStamp by remember { mutableIntStateOf(0) }
@@ -280,6 +289,14 @@ fun PlayerScreen(
                 MediaPlayer.Event.Buffering -> {
                     bufferingPct = event.buffering
                     lastBufferEvent = SystemClock.elapsedRealtime()
+                    // The picture stalled while catching up: there is no more waiting video, so go back to normal speed
+                    if (live && catchUp && hasPlayed && event.buffering < 100f) {
+                        try {
+                            session.mediaPlayer.setRate(1.0f)
+                        } catch (_: Exception) {
+                        }
+                        catchUp = false
+                    }
                 }
                 MediaPlayer.Event.EncounteredError -> {
                     status = "Playback error"
@@ -314,7 +331,7 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(url, liveMs, liveFmt, restartKey) {
+    LaunchedEffect(url, liveMs, restartKey) {
         if (session.released) return@LaunchedEffect
         if (restartKey > 0) {
             withContext(Dispatchers.IO) {
@@ -323,11 +340,17 @@ fun PlayerScreen(
                 } catch (_: Exception) {
                 }
             }
-            delay(200)
+            delay(250)
         }
         if (session.released) return@LaunchedEffect
         hasPlayed = false
         bufferingPct = 0f
+        catchUp = false
+        gainedMs = 0L
+        try {
+            session.mediaPlayer.setRate(1.0f)
+        } catch (_: Exception) {
+        }
         val bufferMs = if (live) liveMs else movieSec * 1000
         val startSec = if (live) 0 else (resumeMs / 1000).toInt()
         val playUrl = if (live) liveVariant(url, liveFmt) else url
@@ -375,6 +398,11 @@ fun PlayerScreen(
                 if (t != lastTime) {
                     lastTime = t
                     lastMove = now
+                }
+
+                // Every half second at 1.3x speed gains 0.15 s on the live picture
+                if (live && catchUp && mp.isPlaying) {
+                    gainedMs += ((CATCH_UP_RATE - 1f) * 500f).toLong()
                 }
 
                 ticks++
@@ -448,7 +476,7 @@ fun PlayerScreen(
         val found = liveSteps.indexOfFirst { it >= liveMs }
         val idx = if (found < 0) liveSteps.lastIndex else found
         liveMs = liveSteps[(idx + dir).coerceIn(0, liveSteps.lastIndex)]
-        prefs.edit().putInt("live_buf_ms_v9", liveMs).apply()
+        prefs.edit().putInt("live_buf_ms_v8", liveMs).apply()
         errorCount = 0
         restartKey++
     }
@@ -460,6 +488,20 @@ fun PlayerScreen(
         errorStamp = 0L
         status = ""
         restartKey++
+    }
+
+    fun toggleCatchUp() {
+        if (session.released) return
+        try {
+            if (catchUp) {
+                session.mediaPlayer.setRate(1.0f)
+                catchUp = false
+            } else {
+                session.mediaPlayer.setRate(CATCH_UP_RATE)
+                catchUp = true
+            }
+        } catch (_: Exception) {
+        }
     }
 
     fun stepMovie(dir: Int) {
@@ -588,19 +630,27 @@ fun PlayerScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text("Live buffer: ${liveMs / 1000.0} s", color = Color.White, fontSize = 13.sp)
-                Text("Stream format: ${formatNames[liveFmt]}", color = Color.Yellow, fontSize = 12.sp)
+                Text(
+                    "Format: ${formatNames[liveFmt]}  |  " +
+                        String.format("Caught up: %.1f s", gainedMs / 1000.0),
+                    color = Color.Yellow,
+                    fontSize = 12.sp
+                )
                 Row {
                     TextButton(onClick = { touchStamp++; stepLive(-1) }) { Text("Lower delay", color = Color.White) }
                     TextButton(onClick = { touchStamp++; stepLive(1) }) { Text("More stable", color = Color.White) }
                     TextButton(onClick = { touchStamp++; reconnect() }) { Text("Reconnect", color = Color.White) }
                 }
                 Row {
+                    TextButton(onClick = { touchStamp++; toggleCatchUp() }) {
+                        Text(if (catchUp) "Stop catch-up" else "Catch up", color = Color.White)
+                    }
                     TextButton(onClick = { touchStamp++; cycleFormat() }) {
                         Text("Switch format", color = Color.White)
                     }
                 }
                 Text(
-                    "Switch format, wait 20 s, then compare with a real clock",
+                    "Catch up plays faster until the picture stalls. Compare with a real clock.",
                     color = Color.Gray,
                     fontSize = 11.sp
                 )
@@ -657,3 +707,5 @@ fun PlayerScreen(
         }
     }
 }
+
+// END OF FILE
