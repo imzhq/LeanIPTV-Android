@@ -1,4 +1,4 @@
-package com.lean.iptv
+package com.lean.v
 
 import android.app.Activity
 import android.content.Context
