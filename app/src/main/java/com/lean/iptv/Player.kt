@@ -31,6 +31,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,11 +49,13 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
 import org.videolan.libvlc.MediaPlayer
 import org.videolan.libvlc.util.VLCVideoLayout
+import java.io.File
 
 interface PlayerControl {
     fun pause()
@@ -66,8 +69,9 @@ object PlayerHolder {
 // Steady low-latency buffer steps (ms) for live TV
 private val liveSteps = listOf(600, 1000, 1500, 2500, 4000)
 
-// Light VOD cache (seconds) to reduce buffering wait times
-private const val VOD_CACHE_SEC = 8
+// Seconds of movie/episode video kept downloaded ahead. 8 was too small and caused constant buffering.
+// If it still buffers, raise this (for example to 60). If starting takes too long, lower it.
+private const val VOD_CACHE_SEC = 30
 
 // Show Next Ep button when within the final 90 seconds of an episode
 private const val NEXT_EP_WINDOW_MS = 90_000L
@@ -167,12 +171,17 @@ class VlcSession(context: Context) : PlayerControl {
         }
     }
 
-    fun start(url: String, live: Boolean, bufferMs: Int, startSec: Int) {
+    fun start(source: String, live: Boolean, bufferMs: Int, startSec: Int) {
         if (released) return
         userPaused = false
         try {
-            val media = Media(libVlc, Uri.parse(url)).apply {
-                setHWDecoderEnabled(true, true)
+            val isLocalFile = !live && !source.startsWith("http://") && !source.startsWith("https://")
+            val media = if (isLocalFile) {
+                Media(libVlc, File(source).absolutePath)
+            } else {
+                Media(libVlc, Uri.parse(source))
+            }.apply {
+                setHWDecoderEnabled(true, false)
                 addOption(":network-caching=$bufferMs")
                 addOption(":http-reconnect")
                 addOption(":audio-language=eng,en")
@@ -235,13 +244,16 @@ fun PlayerScreen(
     hasNextEpisode: Boolean = false,
     onNextEpisode: (() -> Unit)? = null,
     onEnterPip: () -> Unit,
-    onProgress: ((positionMs: Long, durationMs: Long) -> Unit)? = null
+    onProgress: ((positionMs: Long, durationMs: Long) -> Unit)? = null,
+    mediaId: String = url
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("lean", Context.MODE_PRIVATE) }
-    val session = remember(url) { VlcSession(context) }
-    val viewState = remember(url) { ViewState() }
+    val downloadKey = remember(mediaId, url) { mediaId.ifBlank { url } }
+    val session = remember(url, downloadKey) { VlcSession(context) }
+    val viewState = remember(url, downloadKey) { ViewState() }
 
     var liveMs by remember { mutableIntStateOf(prefs.getInt("live_buf_ms_v10", 1000)) }
     val movieSec = VOD_CACHE_SEC
@@ -265,6 +277,15 @@ fun PlayerScreen(
     var lengthMs by remember(url) { mutableLongStateOf(0L) }
     var progress by remember(url) { mutableFloatStateOf(0f) }
     var scrubbing by remember(url) { mutableStateOf(false) }
+    var speedMbps by remember(url) { mutableFloatStateOf(0f) }
+
+    var isDownloaded by remember(downloadKey) {
+        mutableStateOf(!live && OfflineDownloads.isDownloaded(context, downloadKey))
+    }
+    var downloading by remember(downloadKey) { mutableStateOf(false) }
+    var downloadLabel by remember(downloadKey, isDownloaded) {
+        mutableStateOf(if (isDownloaded) "Saved offline" else "")
+    }
 
     fun ensureSurfaceAndPlay(forceReattach: Boolean) {
         if (session.released) return
@@ -299,6 +320,28 @@ fun PlayerScreen(
         showControls = next
         if (next) touchStamp++
         setSystemBarsVisible(next)
+    }
+
+    fun startOfflineDownload() {
+        if (live || downloading || isDownloaded) return
+        downloading = true
+        downloadLabel = "Downloading..."
+        scope.launch {
+            val res = OfflineDownloads.downloadToDevice(context, downloadKey, url) { pct, dlMb, totMb ->
+                downloadLabel = if (pct != null && totMb != null) {
+                    String.format("Downloading %d%% (%.1f / %.1f MB)", pct, dlMb, totMb)
+                } else {
+                    String.format("Downloading %.1f MB...", dlMb)
+                }
+            }
+            downloading = false
+            res.onSuccess {
+                isDownloaded = true
+                downloadLabel = "Saved offline"
+            }.onFailure { err ->
+                downloadLabel = "Download failed: ${err.message ?: "error"}"
+            }
+        }
     }
 
     DisposableEffect(lifecycleOwner, session, url) {
@@ -439,8 +482,12 @@ fun PlayerScreen(
         }
         val bufferMs = if (live) liveMs else movieSec * 1000
         val startSec = if (live) 0 else (resumeMs / 1000).toInt()
-        val playUrl = if (live) liveVariant(url, liveFmt) else url
-        session.start(playUrl, live, bufferMs, startSec)
+        val playSource = if (live) {
+            liveVariant(url, liveFmt)
+        } else {
+            OfflineDownloads.playableSource(context, downloadKey, url)
+        }
+        session.start(playSource, live, bufferMs, startSec)
     }
 
     LaunchedEffect(errorStamp) {
@@ -470,12 +517,22 @@ fun PlayerScreen(
         var lastMove = SystemClock.elapsedRealtime()
         var lastRecover = 0L
         var ticks = 0
+        var lastRx = android.net.TrafficStats.getUidRxBytes(android.os.Process.myUid())
+        var lastRxTime = SystemClock.elapsedRealtime()
         while (true) {
             delay(500)
             if (session.released) break
             try {
                 val mp = session.mediaPlayer
                 val now = SystemClock.elapsedRealtime()
+
+                val rxNow = android.net.TrafficStats.getUidRxBytes(android.os.Process.myUid())
+                if (rxNow >= 0L && lastRx >= 0L && now - lastRxTime >= 1000L) {
+                    val seconds = (now - lastRxTime) / 1000f
+                    speedMbps = ((rxNow - lastRx) * 8f / 1_000_000f) / seconds
+                    lastRx = rxNow
+                    lastRxTime = now
+                }
                 val t = mp.time
                 playing = mp.isPlaying
                 if (t >= 0L) {
@@ -674,7 +731,8 @@ fun PlayerScreen(
             ) {
                 CircularProgressIndicator(color = Color.White)
                 Text(
-                    if (hasPlayed) "Buffering ${bufferingPct.toInt()}%" else "Connecting...",
+                    (if (hasPlayed) "Buffering ${bufferingPct.toInt()}%" else "Connecting...") +
+                        String.format("  ·  %.1f Mbps", speedMbps),
                     color = Color.Gray,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(top = 8.dp)
@@ -780,12 +838,33 @@ fun PlayerScreen(
                     Text(clock(timeMs), color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
                     Text(clock(lengthMs), color = Color.White, fontSize = 12.sp)
                 }
+                Text(
+                    String.format("Download speed: %.1f Mbps  |  Cache: %d s", speedMbps, movieSec),
+                    color = Color.Yellow,
+                    fontSize = 11.sp
+                )
+                if (downloadLabel.isNotEmpty()) {
+                    Text(
+                        downloadLabel,
+                        color = if (isDownloaded) Color(0xFF9EC8C6) else Color.White,
+                        fontSize = 11.sp
+                    )
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = { touchStamp++; seekBy(-30_000L) }) { Text("-30 s", color = Color.White) }
                     TextButton(onClick = { touchStamp++; togglePlay() }) {
                         Text(if (playing) "Pause" else "Play", color = Color.White)
                     }
                     TextButton(onClick = { touchStamp++; seekBy(30_000L) }) { Text("+30 s", color = Color.White) }
+                    TextButton(
+                        onClick = { touchStamp++; startOfflineDownload() },
+                        enabled = !downloading && !isDownloaded
+                    ) {
+                        Text(
+                            if (isDownloaded) "Downloaded" else if (downloading) "Downloading..." else "Download",
+                            color = if (isDownloaded) Color(0xFF9EC8C6) else Color.Yellow
+                        )
+                    }
                     TextButton(onClick = { touchStamp++; onEnterPip() }) { Text("PiP", color = Color.White) }
                     if (nearEndOfEpisode) {
                         TextButton(
