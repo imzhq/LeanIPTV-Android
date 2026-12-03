@@ -423,6 +423,8 @@ fun EpisodesScreen(state: AppState, series: Item, onEpisode: (Episode) -> Unit) 
         ) {
             items(episodes, key = { it.id }) { ep ->
                 val isLast = ep.id == lastSelectedId
+                val mediaId = "ep_${series.id}_${ep.id}"
+                val savedEntry = state.continueWatching.firstOrNull { it.id == mediaId }
                 Column(
                     Modifier
                         .fillMaxWidth()
@@ -434,9 +436,14 @@ fun EpisodesScreen(state: AppState, series: Item, onEpisode: (Episode) -> Unit) 
                         }
                         .padding(16.dp)
                 ) {
+                    val suffix = when {
+                        savedEntry != null && savedEntry.positionMs > 0L ->
+                            " · Resume ${formatMin(savedEntry.positionMs)}"
+                        isLast -> "  (Last watched)"
+                        else -> ""
+                    }
                     Text(
-                        if (isLast) "S${ep.season} E${ep.number} · ${ep.title}  (Last watched)"
-                        else "S${ep.season} E${ep.number} · ${ep.title}",
+                        "S${ep.season} E${ep.number} · ${ep.title}$suffix",
                         color = Color.White
                     )
                 }
