@@ -228,6 +228,7 @@ fun PlayerScreen(
     var liveFmt by remember { mutableIntStateOf(prefs.getInt("live_fmt_v1", 0).coerceIn(0, 2)) }
     var restartKey by remember { mutableIntStateOf(0) }
     var resumeMs by remember(url, startPositionMs) { mutableLongStateOf(startPositionMs) }
+    var pendingSeekMs by remember(url, startPositionMs) { mutableLongStateOf(startPositionMs) }
     var hasPlayed by remember(url) { mutableStateOf(false) }
     var bufferingPct by remember(url) { mutableFloatStateOf(100f) }
     var lastBufferEvent by remember(url) { mutableLongStateOf(0L) }
@@ -294,6 +295,16 @@ fun PlayerScreen(
                     errorCount = 0
                     errorStamp = 0L
                     status = ""
+                    if (!live && pendingSeekMs > 2_000L) {
+                        val seekTarget = pendingSeekMs
+                        pendingSeekMs = 0L
+                        try {
+                            if (session.mediaPlayer.time < 2_000L) {
+                                session.mediaPlayer.time = seekTarget
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
                 }
                 MediaPlayer.Event.Buffering -> {
                     bufferingPct = event.buffering
@@ -373,7 +384,10 @@ fun PlayerScreen(
                 if (!live && !session.released) {
                     try {
                         val t = session.mediaPlayer.time
-                        if (t > 0L) resumeMs = t
+                        if (t > 0L) {
+                            resumeMs = t
+                            pendingSeekMs = t
+                        }
                     } catch (_: Exception) {
                     }
                 }
@@ -515,7 +529,9 @@ fun PlayerScreen(
         errorCount = 0
         if (!live && !session.released) {
             try {
-                resumeMs = maxOf(session.mediaPlayer.time, 0L)
+                val t = maxOf(session.mediaPlayer.time, 0L)
+                resumeMs = t
+                if (t > 2_000L) pendingSeekMs = t
             } catch (_: Exception) {
             }
         }
@@ -524,6 +540,7 @@ fun PlayerScreen(
 
     fun seekBy(deltaMs: Long) {
         if (session.released) return
+        pendingSeekMs = 0L
         try {
             val mp = session.mediaPlayer
             val len = mp.length
@@ -674,6 +691,7 @@ fun PlayerScreen(
                         touchStamp++
                     },
                     onValueChangeFinished = {
+                        pendingSeekMs = 0L
                         try {
                             if (!session.released) {
                                 session.mediaPlayer.position = progress
