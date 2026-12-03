@@ -63,8 +63,11 @@ object PlayerHolder {
 // Steady low-latency buffer steps (ms) for live TV
 private val liveSteps = listOf(600, 1000, 1500, 2500, 4000)
 
-// Fast-start VOD cache (seconds) so movies & shows begin playing quickly
-private const val FAST_VOD_CACHE_SEC = 10
+// Balanced VOD cache (seconds): faster start than 60 s, safer than 10 s on 4G+
+private const val VOD_CACHE_SEC = 20
+
+// Show Next Ep button when within the final 90 seconds of an episode
+private const val NEXT_EP_WINDOW_MS = 90_000L
 
 // Playback speed used by the Catch up button
 private const val CATCH_UP_RATE = 1.3f
@@ -210,6 +213,8 @@ fun PlayerScreen(
     inPip: Boolean,
     pipTick: Int = 0,
     startPositionMs: Long = 0L,
+    hasNextEpisode: Boolean = false,
+    onNextEpisode: (() -> Unit)? = null,
     onEnterPip: () -> Unit,
     onProgress: ((positionMs: Long, durationMs: Long) -> Unit)? = null
 ) {
@@ -219,7 +224,7 @@ fun PlayerScreen(
     val viewState = remember(url) { ViewState() }
 
     var liveMs by remember { mutableIntStateOf(prefs.getInt("live_buf_ms_v10", 1000)) }
-    val movieSec = FAST_VOD_CACHE_SEC
+    val movieSec = VOD_CACHE_SEC
     var liveFmt by remember { mutableIntStateOf(prefs.getInt("live_fmt_v1", 0).coerceIn(0, 2)) }
     var restartKey by remember { mutableIntStateOf(0) }
     var resumeMs by remember { mutableLongStateOf(startPositionMs) }
@@ -545,6 +550,13 @@ fun PlayerScreen(
         }
     }
 
+    val nearEndOfEpisode = !live &&
+        hasNextEpisode &&
+        onNextEpisode != null &&
+        lengthMs > 0L &&
+        timeMs > 0L &&
+        (lengthMs - timeMs) <= NEXT_EP_WINDOW_MS
+
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(
             factory = { ctx ->
@@ -683,6 +695,18 @@ fun PlayerScreen(
                     }
                     TextButton(onClick = { touchStamp++; seekBy(30_000L) }) { Text("+30 s", color = Color.White) }
                     TextButton(onClick = { touchStamp++; onEnterPip() }) { Text("PiP", color = Color.White) }
+                    if (nearEndOfEpisode) {
+                        TextButton(
+                            onClick = {
+                                touchStamp++
+                                val finalPos = maxOf(timeMs, lengthMs)
+                                onProgress?.invoke(finalPos, lengthMs)
+                                onNextEpisode?.invoke()
+                            }
+                        ) {
+                            Text("Next Ep", color = Color.Yellow)
+                        }
+                    }
                 }
             }
         }
