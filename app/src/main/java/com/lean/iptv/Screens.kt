@@ -25,6 +25,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -48,6 +49,17 @@ private fun formatMin(ms: Long): String {
     val h = totalMin / 60
     val m = totalMin % 60
     return if (h > 0) "${h}h ${m}m" else "${m}m"
+}
+
+private fun parseSeasonNum(rawSeason: String): Int {
+    val trimmed = rawSeason.trim()
+    trimmed.toIntOrNull()?.let { return it }
+    val match = Regex("""(?:season\s*|s\s*)(\d+)""", RegexOption.IGNORE_CASE).find(trimmed)
+    if (match != null) {
+        return match.groupValues[1].toIntOrNull() ?: 1
+    }
+    val digits = Regex("""\d+""").find(trimmed)?.value?.toIntOrNull()
+    return digits ?: 1
 }
 
 @Composable
@@ -381,10 +393,32 @@ fun EpisodesScreen(state: AppState, series: Item, onEpisode: (Episode) -> Unit) 
     }
 
     val episodes = state.episodeCache[series.id] ?: emptyList()
+    val groupedBySeason = remember(episodes) {
+        episodes
+            .groupBy { parseSeasonNum(it.season) }
+            .toSortedMap()
+    }
+    val seasonNumbers = remember(groupedBySeason) { groupedBySeason.keys.toList() }
 
-    LaunchedEffect(series.id, episodes.size, lastSelectedId) {
-        if (episodes.isNotEmpty() && lastSelectedId != null) {
-            val idx = episodes.indexOfFirst { it.id == lastSelectedId }
+    var selectedSeason by remember(series.id) { mutableIntStateOf(1) }
+
+    LaunchedEffect(series.id, seasonNumbers, lastSelectedId) {
+        if (seasonNumbers.isNotEmpty()) {
+            val lastEp = lastSelectedId?.let { id -> episodes.firstOrNull { it.id == id } }
+            val targetSeason = when {
+                lastEp != null -> parseSeasonNum(lastEp.season)
+                selectedSeason in seasonNumbers -> selectedSeason
+                else -> seasonNumbers.first()
+            }
+            selectedSeason = targetSeason
+        }
+    }
+
+    val seasonEpisodes = groupedBySeason[selectedSeason] ?: emptyList()
+
+    LaunchedEffect(series.id, selectedSeason, seasonEpisodes.size, lastSelectedId) {
+        if (seasonEpisodes.isNotEmpty() && lastSelectedId != null) {
+            val idx = seasonEpisodes.indexOfFirst { it.id == lastSelectedId }
             if (idx >= 0) {
                 listState.scrollToItem(idx)
             }
@@ -399,7 +433,11 @@ fun EpisodesScreen(state: AppState, series: Item, onEpisode: (Episode) -> Unit) 
     ) {
         Text(series.name, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("EPISODES (${episodes.size})", color = Color.Gray, fontSize = 13.sp)
+            Text(
+                "SEASON $selectedSeason · ${seasonEpisodes.size} EPISODES (${episodes.size} TOTAL)",
+                color = Color.Gray,
+                fontSize = 13.sp
+            )
             if (loading) {
                 CircularProgressIndicator(
                     Modifier
@@ -410,6 +448,20 @@ fun EpisodesScreen(state: AppState, series: Item, onEpisode: (Episode) -> Unit) 
                 )
             }
         }
+
+        if (seasonNumbers.isNotEmpty()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(seasonNumbers, key = { it }) { sNum ->
+                    val epCount = groupedBySeason[sNum]?.size ?: 0
+                    FilterChip(
+                        selected = sNum == selectedSeason,
+                        onClick = { selectedSeason = sNum },
+                        label = { Text("Season $sNum ($epCount)") }
+                    )
+                }
+            }
+        }
+
         if (!loading && episodes.isEmpty() && error == null) {
             Text("No episodes found", color = Color.Gray, fontSize = 13.sp)
         }
@@ -421,7 +473,7 @@ fun EpisodesScreen(state: AppState, series: Item, onEpisode: (Episode) -> Unit) 
                 .fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            items(episodes, key = { it.id }) { ep ->
+            items(seasonEpisodes, key = { it.id }) { ep ->
                 val isLast = ep.id == lastSelectedId
                 val mediaId = "ep_${series.id}_${ep.id}"
                 val savedEntry = state.continueWatching.firstOrNull { it.id == mediaId }
