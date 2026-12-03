@@ -37,12 +37,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -107,6 +110,7 @@ private fun Context.findComponentActivity(): ComponentActivity? {
 
 class ViewState {
     var layout: VLCVideoLayout? = null
+    var attachedLayout: VLCVideoLayout? = null
     var attached = false
     var stopped = false
 }
@@ -140,13 +144,24 @@ class VlcSession(context: Context) : PlayerControl {
         }
     }
 
-    fun attachOnce(layout: VLCVideoLayout, viewState: ViewState) {
-        if (released || viewState.attached) return
+    fun attachOnce(layout: VLCVideoLayout, viewState: ViewState, forceReattach: Boolean = false) {
+        if (released) return
+        if (!forceReattach && viewState.attached && viewState.attachedLayout === layout) return
         try {
+            if (viewState.attached) {
+                try {
+                    mediaPlayer.detachViews()
+                } catch (_: Exception) {
+                }
+                viewState.attached = false
+                viewState.attachedLayout = null
+            }
             mediaPlayer.attachViews(layout, null, false, false)
             viewState.attached = true
+            viewState.attachedLayout = layout
         } catch (_: Exception) {
             viewState.attached = false
+            viewState.attachedLayout = null
         }
     }
 
@@ -219,6 +234,7 @@ fun PlayerScreen(
     onProgress: ((positionMs: Long, durationMs: Long) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val prefs = remember { context.getSharedPreferences("lean", Context.MODE_PRIVATE) }
     val session = remember(url) { VlcSession(context) }
     val viewState = remember(url) { ViewState() }
@@ -246,6 +262,19 @@ fun PlayerScreen(
     var progress by remember(url) { mutableFloatStateOf(0f) }
     var scrubbing by remember(url) { mutableStateOf(false) }
 
+    fun refreshSurfaceAndPlay(forceReattach: Boolean) {
+        if (session.released) return
+        viewState.layout?.let { layout ->
+            session.attachOnce(layout, viewState, forceReattach = forceReattach)
+        }
+        try {
+            if (!session.mediaPlayer.isPlaying) {
+                session.mediaPlayer.play()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     fun setSystemBarsVisible(visible: Boolean) {
         val act = context.findComponentActivity() ?: return
         val win = act.window
@@ -263,6 +292,38 @@ fun PlayerScreen(
         showControls = next
         if (next) touchStamp++
         setSystemBarsVisible(next)
+    }
+
+    DisposableEffect(lifecycleOwner, session, url) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    viewState.attached = false
+                    viewState.attachedLayout = null
+                    if (!live && !session.released) {
+                        try {
+                            val mpTime = session.mediaPlayer.time
+                            val pos = when {
+                                mpTime > 1_000L -> mpTime
+                                resumeMs > 1_000L -> resumeMs
+                                else -> maxOf(mpTime, resumeMs)
+                            }
+                            val dur = maxOf(session.mediaPlayer.length, lengthMs)
+                            if (pos > 1_000L) onProgress?.invoke(pos, dur)
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> {
+                    refreshSurfaceAndPlay(forceReattach = true)
+                }
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     DisposableEffect(Unit) {
@@ -341,17 +402,9 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(pipTick) {
+    LaunchedEffect(pipTick, inPip) {
         if (pipTick > 0 && !session.released) {
-            viewState.layout?.let { session.attachOnce(it, viewState) }
-            if (!session.userPaused) {
-                try {
-                    if (!session.mediaPlayer.isPlaying) {
-                        session.mediaPlayer.play()
-                    }
-                } catch (_: Exception) {
-                }
-            }
+            refreshSurfaceAndPlay(forceReattach = true)
         }
     }
 
@@ -587,12 +640,12 @@ fun PlayerScreen(
             factory = { ctx ->
                 VLCVideoLayout(ctx).also { layout ->
                     viewState.layout = layout
-                    session.attachOnce(layout, viewState)
+                    session.attachOnce(layout, viewState, forceReattach = true)
                 }
             },
             update = { layout ->
                 viewState.layout = layout
-                session.attachOnce(layout, viewState)
+                session.attachOnce(layout, viewState, forceReattach = false)
             },
             modifier = Modifier.fillMaxSize()
         )
