@@ -51,8 +51,13 @@ private fun formatMin(ms: Long): String {
     return if (h > 0) "${h}h ${m}m" else "${m}m"
 }
 
-private fun parseSeasonNum(rawSeason: String): Int {
-    val trimmed = rawSeason.trim()
+private fun parseSeasonNum(rawSeason: Any?): Int {
+    when (rawSeason) {
+        null -> return 1
+        is Number -> return rawSeason.toInt()
+    }
+    val trimmed = rawSeason.toString().trim()
+    if (trimmed.isEmpty()) return 1
     trimmed.toIntOrNull()?.let { return it }
     val match = Regex("""(?:season\s*|s\s*)(\d+)""", RegexOption.IGNORE_CASE).find(trimmed)
     if (match != null) {
