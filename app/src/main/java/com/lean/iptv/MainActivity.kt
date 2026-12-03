@@ -121,6 +121,11 @@ fun App(activity: MainActivity) {
         stack.removeAt(stack.lastIndex)
     }
 
+    fun latestSavedPos(mediaId: String, fallbackMs: Long): Long {
+        val saved = state.continueWatching.firstOrNull { it.id == mediaId }?.positionMs
+        return if (saved != null && saved > 0L) saved else fallbackMs
+    }
+
     fun open(item: Item, kind: Kind) {
         val api = state.api ?: return
         when (kind) {
@@ -134,14 +139,13 @@ fun App(activity: MainActivity) {
             )
             Kind.MOVIES -> {
                 val mediaId = "movie_${item.id}"
-                val savedPos = state.continueWatching.firstOrNull { it.id == mediaId }?.positionMs ?: 0L
                 stack.add(
                     Screen.Play(
                         mediaId = mediaId,
                         title = item.name,
                         url = api.movieUrl(item),
                         live = false,
-                        startPositionMs = savedPos
+                        startPositionMs = latestSavedPos(mediaId, 0L)
                     )
                 )
             }
@@ -152,14 +156,13 @@ fun App(activity: MainActivity) {
     fun openEpisode(seriesId: String, seriesName: String, ep: Episode, replaceTop: Boolean = false) {
         val api = state.api ?: return
         val mediaId = "ep_${seriesId}_${ep.id}"
-        val savedPos = state.continueWatching.firstOrNull { it.id == mediaId }?.positionMs ?: 0L
         state.setLastWatchedEpisode(seriesId, ep.id)
         val nextScreen = Screen.Play(
             mediaId = mediaId,
             title = "$seriesName · S${ep.season}E${ep.number}",
             url = api.episodeUrl(ep),
             live = false,
-            startPositionMs = savedPos,
+            startPositionMs = latestSavedPos(mediaId, 0L),
             seriesId = seriesId,
             seriesName = seriesName,
             episodeId = ep.id
@@ -201,7 +204,7 @@ fun App(activity: MainActivity) {
                                 title = entry.title,
                                 url = entry.url,
                                 live = entry.live,
-                                startPositionMs = entry.positionMs,
+                                startPositionMs = latestSavedPos(entry.id, entry.positionMs),
                                 seriesId = entry.seriesId,
                                 seriesName = entry.seriesName,
                                 episodeId = entry.episodeId
@@ -222,6 +225,7 @@ fun App(activity: MainActivity) {
                     val nextEp = remember(s.seriesId, s.episodeId, state.episodeCache[s.seriesId]) {
                         state.nextEpisodeFor(s.seriesId, s.episodeId)
                     }
+                    val freshStartMs = latestSavedPos(s.mediaId, s.startPositionMs)
                     LaunchedEffect(s.seriesId, s.episodeId) {
                         val sid = s.seriesId
                         val api = state.api
@@ -238,7 +242,7 @@ fun App(activity: MainActivity) {
                         live = s.live,
                         inPip = activity.inPip,
                         pipTick = activity.pipTick,
-                        startPositionMs = s.startPositionMs,
+                        startPositionMs = freshStartMs,
                         hasNextEpisode = nextEp != null,
                         onNextEpisode = if (nextEp != null && s.seriesId != null && s.seriesName != null) {
                             {
