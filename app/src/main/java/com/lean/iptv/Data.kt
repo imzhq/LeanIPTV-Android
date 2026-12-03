@@ -36,6 +36,7 @@ data class ContinueEntry(
     val durationMs: Long,
     val seriesId: String? = null,
     val seriesName: String? = null,
+    val episodeId: String? = null,
     val updatedAt: Long = System.currentTimeMillis()
 )
 
@@ -188,11 +189,50 @@ class AppState(private val prefs: SharedPreferences) {
     var libraryError by mutableStateOf<String?>(null)
     val episodeCache = mutableStateMapOf<String, List<Episode>>()
     val continueWatching = mutableStateListOf<ContinueEntry>()
+    val lastEpisodeBySeries = mutableStateMapOf<String, String>()
 
     var api: Api? = null
 
     init {
         loadContinueWatching()
+        loadLastEpisodes()
+    }
+
+    private fun loadLastEpisodes() {
+        val raw = prefs.getString("last_ep_by_series_v1", null) ?: return
+        try {
+            val obj = JSONObject(raw)
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.optString(k, "")
+                if (k.isNotEmpty() && v.isNotEmpty()) {
+                    lastEpisodeBySeries[k] = v
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun persistLastEpisodes() {
+        val obj = JSONObject()
+        for ((k, v) in lastEpisodeBySeries) {
+            obj.put(k, v)
+        }
+        prefs.edit().putString("last_ep_by_series_v1", obj.toString()).apply()
+    }
+
+    fun setLastWatchedEpisode(seriesId: String, episodeId: String) {
+        lastEpisodeBySeries[seriesId] = episodeId
+        persistLastEpisodes()
+    }
+
+    fun nextEpisodeFor(seriesId: String?, currentEpisodeId: String?): Episode? {
+        if (seriesId.isNullOrEmpty() || currentEpisodeId.isNullOrEmpty()) return null
+        val list = episodeCache[seriesId] ?: return null
+        val idx = list.indexOfFirst { it.id == currentEpisodeId }
+        if (idx < 0 || idx + 1 >= list.size) return null
+        return list[idx + 1]
     }
 
     private fun loadContinueWatching() {
@@ -200,12 +240,19 @@ class AppState(private val prefs: SharedPreferences) {
         try {
             val arr = JSONArray(raw)
             val list = ArrayList<ContinueEntry>(arr.length())
+            val seenSeries = HashSet<String>()
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
                 val id = o.optString("id", "")
                 val title = o.optString("title", "")
                 val url = o.optString("url", "")
                 if (id.isEmpty() || url.isEmpty()) continue
+                val sId = o.optString("seriesId", "").ifEmpty { null }
+                val epId = o.optString("episodeId", "").ifEmpty { null }
+                if (sId != null) {
+                    if (seenSeries.contains(sId)) continue
+                    seenSeries.add(sId)
+                }
                 list.add(
                     ContinueEntry(
                         id = id,
@@ -214,8 +261,9 @@ class AppState(private val prefs: SharedPreferences) {
                         live = o.optBoolean("live", false),
                         positionMs = o.optLong("positionMs", 0L),
                         durationMs = o.optLong("durationMs", 0L),
-                        seriesId = o.optString("seriesId", "").ifEmpty { null },
+                        seriesId = sId,
                         seriesName = o.optString("seriesName", "").ifEmpty { null },
+                        episodeId = epId,
                         updatedAt = o.optLong("updatedAt", 0L)
                     )
                 )
@@ -238,6 +286,7 @@ class AppState(private val prefs: SharedPreferences) {
             o.put("durationMs", e.durationMs)
             o.put("seriesId", e.seriesId ?: "")
             o.put("seriesName", e.seriesName ?: "")
+            o.put("episodeId", e.episodeId ?: "")
             o.put("updatedAt", e.updatedAt)
             arr.put(o)
         }
@@ -252,11 +301,17 @@ class AppState(private val prefs: SharedPreferences) {
         positionMs: Long,
         durationMs: Long,
         seriesId: String? = null,
-        seriesName: String? = null
+        seriesName: String? = null,
+        episodeId: String? = null
     ) {
         if (live || positionMs < 5_000L) return
+        if (seriesId != null && episodeId != null) {
+            setLastWatchedEpisode(seriesId, episodeId)
+        }
         val finished = durationMs > 0L && positionMs >= durationMs - 15_000L
-        continueWatching.removeAll { it.id == id || (seriesId != null && it.seriesId == seriesId && finished) }
+        continueWatching.removeAll {
+            it.id == id || (seriesId != null && it.seriesId == seriesId)
+        }
         if (!finished) {
             continueWatching.add(
                 0,
@@ -269,6 +324,7 @@ class AppState(private val prefs: SharedPreferences) {
                     durationMs = durationMs,
                     seriesId = seriesId,
                     seriesName = seriesName,
+                    episodeId = episodeId,
                     updatedAt = System.currentTimeMillis()
                 )
             )
