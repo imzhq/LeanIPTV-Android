@@ -32,7 +32,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -84,11 +83,6 @@ class MainActivity : ComponentActivity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         inPip = isInPictureInPictureMode
         pipTick++
-
-        if (!isInPictureInPictureMode && lifecycle.currentState == Lifecycle.State.CREATED) {
-            PlayerHolder.player?.pause()
-            stopService(Intent(this, PlaybackService::class.java))
-        }
     }
 }
 
