@@ -276,11 +276,16 @@ fun PlayerScreen(
         onDispose {
             if (!live && !session.released) {
                 try {
-                    val pos = maxOf(session.mediaPlayer.time, resumeMs)
+                    val mpTime = session.mediaPlayer.time
+                    val pos = when {
+                        mpTime > 1_000L -> mpTime
+                        resumeMs > 1_000L -> resumeMs
+                        else -> maxOf(mpTime, resumeMs)
+                    }
                     val dur = maxOf(session.mediaPlayer.length, lengthMs)
-                    if (pos > 0L) onProgress?.invoke(pos, dur)
+                    if (pos > 1_000L) onProgress?.invoke(pos, dur)
                 } catch (_: Exception) {
-                    if (resumeMs > 0L) onProgress?.invoke(resumeMs, lengthMs)
+                    if (resumeMs > 1_000L) onProgress?.invoke(resumeMs, lengthMs)
                 }
             }
         }
@@ -413,7 +418,7 @@ fun PlayerScreen(
                 playing = mp.isPlaying
                 if (t >= 0L) {
                     timeMs = t
-                    if (!live && t > 0L) resumeMs = t
+                    if (!live && t > 1_000L) resumeMs = t
                 }
                 lengthMs = mp.length
                 if (!scrubbing && lengthMs > 0L) progress = (t.toFloat() / lengthMs.toFloat()).coerceIn(0f, 1f)
@@ -427,7 +432,7 @@ fun PlayerScreen(
                 }
 
                 ticks++
-                if (!live && ticks % 20 == 0 && resumeMs > 5_000L) {
+                if (!live && ticks % 10 == 0 && resumeMs > 1_000L) {
                     onProgress?.invoke(resumeMs, lengthMs)
                 }
 
@@ -547,7 +552,10 @@ fun PlayerScreen(
             var target = maxOf(mp.time + deltaMs, 0L)
             if (len > 2000L) target = minOf(target, len - 1000L)
             mp.time = target
-            if (!live) resumeMs = target
+            if (!live) {
+                resumeMs = target
+                if (target > 1_000L) onProgress?.invoke(target, len)
+            }
         } catch (_: Exception) {
         }
     }
@@ -695,7 +703,11 @@ fun PlayerScreen(
                         try {
                             if (!session.released) {
                                 session.mediaPlayer.position = progress
-                                if (lengthMs > 0L) resumeMs = (progress * lengthMs).toLong()
+                                if (lengthMs > 0L) {
+                                    val target = (progress * lengthMs).toLong()
+                                    resumeMs = target
+                                    if (target > 1_000L) onProgress?.invoke(target, lengthMs)
+                                }
                             }
                         } catch (_: Exception) {
                         }
