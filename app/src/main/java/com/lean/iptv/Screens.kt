@@ -362,7 +362,7 @@ fun ItemsScreen(state: AppState, kind: Kind, category: Category, onItem: (Item) 
 fun EpisodesScreen(state: AppState, series: Item, onEpisode: (Episode) -> Unit) {
     var loading by remember { mutableStateOf(state.episodeCache[series.id] == null) }
     var error by remember { mutableStateOf<String?>(null) }
-    var lastSelectedId by remember(series.id) { mutableStateOf<String?>(null) }
+    val lastSelectedId = state.lastEpisodeBySeries[series.id]
     val listState = remember(series.id) { LazyListState() }
 
     LaunchedEffect(series.id) {
@@ -381,6 +381,15 @@ fun EpisodesScreen(state: AppState, series: Item, onEpisode: (Episode) -> Unit) 
     }
 
     val episodes = state.episodeCache[series.id] ?: emptyList()
+
+    LaunchedEffect(series.id, episodes.size, lastSelectedId) {
+        if (episodes.isNotEmpty() && lastSelectedId != null) {
+            val idx = episodes.indexOfFirst { it.id == lastSelectedId }
+            if (idx >= 0) {
+                listState.scrollToItem(idx)
+            }
+        }
+    }
 
     Column(
         Modifier
@@ -420,7 +429,7 @@ fun EpisodesScreen(state: AppState, series: Item, onEpisode: (Episode) -> Unit) 
                         .clip(RoundedCornerShape(10.dp))
                         .background(if (isLast) Color(0xFF333B4D) else Color(0xFF262626))
                         .clickable {
-                            lastSelectedId = ep.id
+                            state.setLastWatchedEpisode(series.id, ep.id)
                             onEpisode(ep)
                         }
                         .padding(16.dp)
