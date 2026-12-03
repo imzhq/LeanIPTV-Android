@@ -63,8 +63,8 @@ object PlayerHolder {
 // Steady low-latency buffer steps (ms) for live TV
 private val liveSteps = listOf(600, 1000, 1500, 2500, 4000)
 
-// Balanced VOD cache (seconds): faster start than 60 s, safer than 10 s on 4G+
-private const val VOD_CACHE_SEC = 20
+// Light VOD cache (seconds) to reduce buffering wait times
+private const val VOD_CACHE_SEC = 8
 
 // Show Next Ep button when within the final 90 seconds of an episode
 private const val NEXT_EP_WINDOW_MS = 90_000L
@@ -227,23 +227,23 @@ fun PlayerScreen(
     val movieSec = VOD_CACHE_SEC
     var liveFmt by remember { mutableIntStateOf(prefs.getInt("live_fmt_v1", 0).coerceIn(0, 2)) }
     var restartKey by remember { mutableIntStateOf(0) }
-    var resumeMs by remember { mutableLongStateOf(startPositionMs) }
-    var hasPlayed by remember { mutableStateOf(false) }
-    var bufferingPct by remember { mutableFloatStateOf(100f) }
-    var lastBufferEvent by remember { mutableLongStateOf(0L) }
-    var errorStamp by remember { mutableLongStateOf(0L) }
-    var errorCount by remember { mutableIntStateOf(0) }
-    var status by remember { mutableStateOf("") }
-    var catchUp by remember { mutableStateOf(false) }
-    var gainedMs by remember { mutableLongStateOf(0L) }
+    var resumeMs by remember(url, startPositionMs) { mutableLongStateOf(startPositionMs) }
+    var hasPlayed by remember(url) { mutableStateOf(false) }
+    var bufferingPct by remember(url) { mutableFloatStateOf(100f) }
+    var lastBufferEvent by remember(url) { mutableLongStateOf(0L) }
+    var errorStamp by remember(url) { mutableLongStateOf(0L) }
+    var errorCount by remember(url) { mutableIntStateOf(0) }
+    var status by remember(url) { mutableStateOf("") }
+    var catchUp by remember(url) { mutableStateOf(false) }
+    var gainedMs by remember(url) { mutableLongStateOf(0L) }
 
     var showControls by remember { mutableStateOf(false) }
     var touchStamp by remember { mutableIntStateOf(0) }
-    var playing by remember { mutableStateOf(false) }
-    var timeMs by remember { mutableLongStateOf(startPositionMs) }
-    var lengthMs by remember { mutableLongStateOf(0L) }
-    var progress by remember { mutableFloatStateOf(0f) }
-    var scrubbing by remember { mutableStateOf(false) }
+    var playing by remember(url) { mutableStateOf(false) }
+    var timeMs by remember(url, startPositionMs) { mutableLongStateOf(startPositionMs) }
+    var lengthMs by remember(url) { mutableLongStateOf(0L) }
+    var progress by remember(url) { mutableFloatStateOf(0f) }
+    var scrubbing by remember(url) { mutableStateOf(false) }
 
     fun setSystemBarsVisible(visible: Boolean) {
         val act = context.findComponentActivity() ?: return
