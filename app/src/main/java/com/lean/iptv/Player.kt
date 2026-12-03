@@ -37,7 +37,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -46,6 +45,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -144,7 +144,7 @@ class VlcSession(context: Context) : PlayerControl {
         }
     }
 
-    fun attachOnce(layout: VLCVideoLayout, viewState: ViewState, forceReattach: Boolean = false) {
+    fun attachIfNeeded(layout: VLCVideoLayout, viewState: ViewState, forceReattach: Boolean = false) {
         if (released) return
         if (!forceReattach && viewState.attached && viewState.attachedLayout === layout) return
         try {
@@ -157,6 +157,8 @@ class VlcSession(context: Context) : PlayerControl {
                 viewState.attachedLayout = null
             }
             mediaPlayer.attachViews(layout, null, false, false)
+            mediaPlayer.setAspectRatio(null)
+            mediaPlayer.setScale(0f)
             viewState.attached = true
             viewState.attachedLayout = layout
         } catch (_: Exception) {
@@ -170,7 +172,7 @@ class VlcSession(context: Context) : PlayerControl {
         userPaused = false
         try {
             val media = Media(libVlc, Uri.parse(url)).apply {
-                setHWDecoderEnabled(true, false)
+                setHWDecoderEnabled(true, true)
                 addOption(":network-caching=$bufferMs")
                 addOption(":http-reconnect")
                 addOption(":audio-language=eng,en")
@@ -187,6 +189,8 @@ class VlcSession(context: Context) : PlayerControl {
             }
             mediaPlayer.media = media
             media.release()
+            mediaPlayer.setAspectRatio(null)
+            mediaPlayer.setScale(0f)
             mediaPlayer.play()
         } catch (_: Exception) {
         }
@@ -262,12 +266,15 @@ fun PlayerScreen(
     var progress by remember(url) { mutableFloatStateOf(0f) }
     var scrubbing by remember(url) { mutableStateOf(false) }
 
-    fun refreshSurfaceAndPlay(forceReattach: Boolean) {
+    fun ensureSurfaceAndPlay(forceReattach: Boolean) {
         if (session.released) return
         viewState.layout?.let { layout ->
-            session.attachOnce(layout, viewState, forceReattach = forceReattach)
+            session.attachIfNeeded(layout, viewState, forceReattach = forceReattach)
+            layout.requestLayout()
         }
         try {
+            session.mediaPlayer.setAspectRatio(null)
+            session.mediaPlayer.setScale(0f)
             if (!session.mediaPlayer.isPlaying) {
                 session.mediaPlayer.play()
             }
@@ -298,8 +305,6 @@ fun PlayerScreen(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> {
-                    viewState.attached = false
-                    viewState.attachedLayout = null
                     if (!live && !session.released) {
                         try {
                             val mpTime = session.mediaPlayer.time
@@ -314,8 +319,11 @@ fun PlayerScreen(
                         }
                     }
                 }
-                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> {
-                    refreshSurfaceAndPlay(forceReattach = true)
+                Lifecycle.Event.ON_START -> {
+                    ensureSurfaceAndPlay(forceReattach = true)
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    ensureSurfaceAndPlay(forceReattach = false)
                 }
                 else -> {}
             }
@@ -402,9 +410,10 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(pipTick, inPip) {
+    LaunchedEffect(pipTick) {
         if (pipTick > 0 && !session.released) {
-            refreshSurfaceAndPlay(forceReattach = true)
+            delay(200)
+            ensureSurfaceAndPlay(forceReattach = false)
         }
     }
 
@@ -640,12 +649,12 @@ fun PlayerScreen(
             factory = { ctx ->
                 VLCVideoLayout(ctx).also { layout ->
                     viewState.layout = layout
-                    session.attachOnce(layout, viewState, forceReattach = true)
+                    session.attachIfNeeded(layout, viewState, forceReattach = false)
                 }
             },
             update = { layout ->
                 viewState.layout = layout
-                session.attachOnce(layout, viewState, forceReattach = false)
+                session.attachIfNeeded(layout, viewState, forceReattach = false)
             },
             modifier = Modifier.fillMaxSize()
         )
