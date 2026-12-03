@@ -132,26 +132,34 @@ fun App(activity: MainActivity) {
                     live = true
                 )
             )
-            Kind.MOVIES -> stack.add(
-                Screen.Play(
-                    mediaId = "movie_${item.id}",
-                    title = item.name,
-                    url = api.movieUrl(item),
-                    live = false
+            Kind.MOVIES -> {
+                val mediaId = "movie_${item.id}"
+                val savedPos = state.continueWatching.firstOrNull { it.id == mediaId }?.positionMs ?: 0L
+                stack.add(
+                    Screen.Play(
+                        mediaId = mediaId,
+                        title = item.name,
+                        url = api.movieUrl(item),
+                        live = false,
+                        startPositionMs = savedPos
+                    )
                 )
-            )
+            }
             Kind.SERIES -> stack.add(Screen.Episodes(item))
         }
     }
 
     fun openEpisode(seriesId: String, seriesName: String, ep: Episode, replaceTop: Boolean = false) {
         val api = state.api ?: return
+        val mediaId = "ep_${seriesId}_${ep.id}"
+        val savedPos = state.continueWatching.firstOrNull { it.id == mediaId }?.positionMs ?: 0L
         state.setLastWatchedEpisode(seriesId, ep.id)
         val nextScreen = Screen.Play(
-            mediaId = "ep_${seriesId}_${ep.id}",
+            mediaId = mediaId,
             title = "$seriesName · S${ep.season}E${ep.number}",
             url = api.episodeUrl(ep),
             live = false,
+            startPositionMs = savedPos,
             seriesId = seriesId,
             seriesName = seriesName,
             episodeId = ep.id
