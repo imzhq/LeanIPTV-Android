@@ -55,29 +55,29 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 
-// Blended multi-color palette (indigo, plum/violet, slate-teal, warm rose/amber accents)
+// Gentle blended palette: slate blue, seafoam teal, and soft warm sand (no purple)
 private val BlendedBackdrop = Brush.linearGradient(
     colors = listOf(
-        Color(0xFF19223E), // deep twilight indigo
-        Color(0xFF281C3D), // rich blended plum/violet
-        Color(0xFF162B38), // deep ocean slate-teal
-        Color(0xFF231D35)  // soft dusk mauve-indigo
+        Color(0xFF1A2A3A), // soft slate-blue
+        Color(0xFF1C353B), // calm blended teal
+        Color(0xFF233446), // muted steel-blue
+        Color(0xFF2F2C27)  // gentle warm sand blend
     ),
     start = Offset(0f, 0f),
-    end = Offset(1100f, 1800f)
+    end = Offset(1050f, 1750f)
 )
 
-private val CardSurface = Color(0xB81D2338)
-private val CardSurfaceActive = Color(0xCC2A3556)
-private val BadgeSurface = Color(0xB3282E47)
-private val BorderSoft = Color(0x557B8EC2)
-private val BorderHighlight = Color(0x99A6B8EB)
-private val TextPrimary = Color(0xFFF6F8FC)
-private val TextSecondary = Color(0xFFC2CAE0)
-private val TextMuted = Color(0xFF98A3C2)
-private val AccentLavender = Color(0xFFC9D4F8)
-private val AccentWarm = Color(0xFFF0C68B)
-private val AccentCoral = Color(0xFFF08A93)
+private val CardSurface = Color(0xB818232E)
+private val CardSurfaceActive = Color(0xCC243847)
+private val BadgeSurface = Color(0xB322323F)
+private val BorderSoft = Color(0x557795A8)
+private val BorderHighlight = Color(0x999EC2C4)
+private val TextPrimary = Color(0xFFEEF2F6)
+private val TextSecondary = Color(0xFFB8C4D0)
+private val TextMuted = Color(0xFF8C9BA9)
+private val AccentTeal = Color(0xFF9EC8C6)
+private val AccentSand = Color(0xFFE5C59B)
+private val AccentSoftRed = Color(0xFFE88D8D)
 
 fun isUhd(key: String): Boolean =
     key.contains("4k") || key.contains("uhd") || key.contains("2160")
@@ -111,11 +111,11 @@ private fun blendedFieldColors() = OutlinedTextFieldDefaults.colors(
     unfocusedTextColor = TextPrimary,
     focusedContainerColor = CardSurface,
     unfocusedContainerColor = CardSurface,
-    focusedBorderColor = AccentLavender,
+    focusedBorderColor = AccentTeal,
     unfocusedBorderColor = BorderSoft,
-    focusedLabelColor = AccentLavender,
+    focusedLabelColor = AccentTeal,
     unfocusedLabelColor = TextSecondary,
-    cursorColor = AccentLavender
+    cursorColor = AccentTeal
 )
 
 @Composable
@@ -167,7 +167,7 @@ fun ListRow(text: String, onClick: () -> Unit) {
             modifier = Modifier.weight(1f)
         )
         Spacer(Modifier.width(10.dp))
-        Text("›", color = AccentLavender, fontSize = 20.sp)
+        Text("›", color = AccentTeal, fontSize = 20.sp)
     }
 }
 
@@ -244,13 +244,13 @@ fun LoginScreen(state: AppState, onLogin: () -> Unit) {
 
         state.error?.let {
             Surface(
-                color = Color(0x33F08A93),
+                color = Color(0x33E88D8D),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
                     text = it,
-                    color = AccentCoral,
+                    color = AccentSoftRed,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(12.dp)
                 )
@@ -265,8 +265,8 @@ fun LoginScreen(state: AppState, onLogin: () -> Unit) {
                 state.username.isNotBlank() && state.password.isNotBlank(),
             shape = RoundedCornerShape(14.dp),
             colors = ButtonDefaults.buttonColors(
-                containerColor = AccentLavender,
-                contentColor = Color(0xFF15192B),
+                containerColor = AccentTeal,
+                contentColor = Color(0xFF101B21),
                 disabledContainerColor = CardSurface,
                 disabledContentColor = TextMuted
             ),
@@ -275,7 +275,7 @@ fun LoginScreen(state: AppState, onLogin: () -> Unit) {
                 .height(52.dp)
         ) {
             if (state.loading) {
-                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color(0xFF15192B))
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color(0xFF101B21))
                 Spacer(Modifier.width(8.dp))
             }
             Text(
@@ -342,11 +342,11 @@ fun HomeScreen(
             )
             if (state.backupHost.isNotBlank()) {
                 TextButton(onClick = { state.swapHosts() }) {
-                    Text("Swap URL", color = AccentLavender, fontSize = 13.sp)
+                    Text("Swap URL", color = AccentTeal, fontSize = 13.sp)
                 }
             }
             TextButton(onClick = onLogout) {
-                Text("Log out", color = AccentCoral, fontSize = 13.sp)
+                Text("Log out", color = AccentSoftRed, fontSize = 13.sp)
             }
         }
 
@@ -397,7 +397,7 @@ fun HomeScreen(
                                             .fillMaxWidth(ratio)
                                             .height(3.dp)
                                             .clip(CircleShape)
-                                            .background(AccentWarm)
+                                            .background(AccentSand)
                                     )
                                 }
                             }
@@ -482,8 +482,8 @@ fun HomeScreen(
                     checked = state.dataSaver,
                     onCheckedChange = { state.setSaver(it) },
                     colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color(0xFF15192B),
-                        checkedTrackColor = AccentLavender,
+                        checkedThumbColor = Color(0xFF101B21),
+                        checkedTrackColor = AccentTeal,
                         uncheckedThumbColor = TextSecondary,
                         uncheckedTrackColor = BadgeSurface,
                         uncheckedBorderColor = BorderSoft
@@ -493,7 +493,7 @@ fun HomeScreen(
         }
 
         if (q.isEmpty()) {
-            state.error?.let { Text(it, color = AccentCoral, fontSize = 12.sp) }
+            state.error?.let { Text(it, color = AccentSoftRed, fontSize = 12.sp) }
             SectionLabel("${kind.label} Categories (${cats.size})")
             LazyColumn(
                 Modifier
@@ -507,7 +507,7 @@ fun HomeScreen(
         } else {
             if (state.libraryLoading[kind] == true) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = AccentLavender)
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = AccentTeal)
                     Spacer(Modifier.width(8.dp))
                     Text(
                         "Loading the full list (first search only)...",
@@ -516,7 +516,7 @@ fun HomeScreen(
                     )
                 }
             } else if (state.libraryError != null && lib == null) {
-                Text(state.libraryError ?: "", color = AccentCoral, fontSize = 12.sp)
+                Text(state.libraryError ?: "", color = AccentSoftRed, fontSize = 12.sp)
             } else {
                 SectionLabel(
                     if (found.size > 300) "${found.size} Results · Showing First 300"
@@ -572,7 +572,7 @@ fun ItemsScreen(state: AppState, kind: Kind, category: Category, onItem: (Item) 
             SectionLabel("${shown.size} Items")
             if (state.loading) {
                 Spacer(Modifier.width(8.dp))
-                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = AccentLavender)
+                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = AccentTeal)
             }
         }
         OutlinedTextField(
@@ -584,7 +584,7 @@ fun ItemsScreen(state: AppState, kind: Kind, category: Category, onItem: (Item) 
             label = { Text("Search this category") },
             modifier = Modifier.fillMaxWidth()
         )
-        state.error?.let { Text(it, color = AccentCoral, fontSize = 12.sp) }
+        state.error?.let { Text(it, color = AccentSoftRed, fontSize = 12.sp) }
         LazyColumn(
             Modifier
                 .weight(1f)
@@ -676,7 +676,7 @@ fun EpisodesScreen(state: AppState, series: Item, onEpisode: (Episode) -> Unit) 
             SectionLabel("Season $selectedSeason · ${seasonEpisodes.size} Episodes (${episodes.size} Total)")
             if (loading) {
                 Spacer(Modifier.width(8.dp))
-                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = AccentLavender)
+                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = AccentTeal)
             }
         }
 
@@ -705,7 +705,7 @@ fun EpisodesScreen(state: AppState, series: Item, onEpisode: (Episode) -> Unit) 
         if (!loading && episodes.isEmpty() && error == null) {
             Text("No episodes found", color = TextSecondary, fontSize = 13.sp)
         }
-        error?.let { Text(it, color = AccentCoral, fontSize = 12.sp) }
+        error?.let { Text(it, color = AccentSoftRed, fontSize = 12.sp) }
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -742,7 +742,7 @@ fun EpisodesScreen(state: AppState, series: Item, onEpisode: (Episode) -> Unit) 
                     ) {
                         Text(
                             "E${ep.number}",
-                            color = AccentLavender,
+                            color = AccentTeal,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -765,7 +765,7 @@ fun EpisodesScreen(state: AppState, series: Item, onEpisode: (Episode) -> Unit) 
                         }
                         Text(
                             meta,
-                            color = if (isLast) AccentWarm else TextSecondary,
+                            color = if (isLast) AccentSand else TextSecondary,
                             fontSize = 12.sp
                         )
                     }
