@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -103,7 +104,8 @@ sealed class Screen {
         val live: Boolean,
         val startPositionMs: Long = 0L,
         val seriesId: String? = null,
-        val seriesName: String? = null
+        val seriesName: String? = null,
+        val episodeId: String? = null
     ) : Screen()
 }
 
@@ -142,6 +144,25 @@ fun App(activity: MainActivity) {
         }
     }
 
+    fun openEpisode(seriesId: String, seriesName: String, ep: Episode, replaceTop: Boolean = false) {
+        val api = state.api ?: return
+        state.setLastWatchedEpisode(seriesId, ep.id)
+        val nextScreen = Screen.Play(
+            mediaId = "ep_${seriesId}_${ep.id}",
+            title = "$seriesName · S${ep.season}E${ep.number}",
+            url = api.episodeUrl(ep),
+            live = false,
+            seriesId = seriesId,
+            seriesName = seriesName,
+            episodeId = ep.id
+        )
+        if (replaceTop && stack.isNotEmpty()) {
+            stack[stack.lastIndex] = nextScreen
+        } else {
+            stack.add(nextScreen)
+        }
+    }
+
     MaterialTheme(colorScheme = darkColorScheme()) {
         Box(
             Modifier
@@ -163,6 +184,9 @@ fun App(activity: MainActivity) {
                     onCategory = { stack.add(Screen.Items(state.kind, it)) },
                     onItem = { open(it, state.kind) },
                     onContinue = { entry ->
+                        if (entry.seriesId != null && entry.episodeId != null) {
+                            state.setLastWatchedEpisode(entry.seriesId, entry.episodeId)
+                        }
                         stack.add(
                             Screen.Play(
                                 mediaId = entry.id,
@@ -171,7 +195,8 @@ fun App(activity: MainActivity) {
                                 live = entry.live,
                                 startPositionMs = entry.positionMs,
                                 seriesId = entry.seriesId,
-                                seriesName = entry.seriesName
+                                seriesName = entry.seriesName,
+                                episodeId = entry.episodeId
                             )
                         )
                     },
@@ -183,41 +208,53 @@ fun App(activity: MainActivity) {
                 )
                 is Screen.Items -> ItemsScreen(state, s.kind, s.category) { open(it, s.kind) }
                 is Screen.Episodes -> EpisodesScreen(state, s.series) { ep ->
-                    val api = state.api
-                    if (api != null) {
-                        stack.add(
-                            Screen.Play(
-                                mediaId = "ep_${s.series.id}_${ep.id}",
-                                title = "${s.series.name} · S${ep.season}E${ep.number}",
-                                url = api.episodeUrl(ep),
-                                live = false,
-                                seriesId = s.series.id,
-                                seriesName = s.series.name
-                            )
-                        )
-                    }
+                    openEpisode(s.series.id, s.series.name, ep, replaceTop = false)
                 }
-                is Screen.Play -> PlayerScreen(
-                    title = s.title,
-                    url = s.url,
-                    live = s.live,
-                    inPip = activity.inPip,
-                    pipTick = activity.pipTick,
-                    startPositionMs = s.startPositionMs,
-                    onEnterPip = { activity.enterPip() },
-                    onProgress = { posMs, durMs ->
-                        state.recordProgress(
-                            id = s.mediaId,
-                            title = s.title,
-                            url = s.url,
-                            live = s.live,
-                            positionMs = posMs,
-                            durationMs = durMs,
-                            seriesId = s.seriesId,
-                            seriesName = s.seriesName
-                        )
+                is Screen.Play -> {
+                    val nextEp = remember(s.seriesId, s.episodeId, state.episodeCache[s.seriesId]) {
+                        state.nextEpisodeFor(s.seriesId, s.episodeId)
                     }
-                )
+                    LaunchedEffect(s.seriesId, s.episodeId) {
+                        val sid = s.seriesId
+                        val api = state.api
+                        if (sid != null && api != null && state.episodeCache[sid] == null) {
+                            try {
+                                state.episodeCache[sid] = api.episodes(sid)
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                    PlayerScreen(
+                        title = s.title,
+                        url = s.url,
+                        live = s.live,
+                        inPip = activity.inPip,
+                        pipTick = activity.pipTick,
+                        startPositionMs = s.startPositionMs,
+                        hasNextEpisode = nextEp != null,
+                        onNextEpisode = if (nextEp != null && s.seriesId != null && s.seriesName != null) {
+                            {
+                                openEpisode(s.seriesId, s.seriesName, nextEp, replaceTop = true)
+                            }
+                        } else {
+                            null
+                        },
+                        onEnterPip = { activity.enterPip() },
+                        onProgress = { posMs, durMs ->
+                            state.recordProgress(
+                                id = s.mediaId,
+                                title = s.title,
+                                url = s.url,
+                                live = s.live,
+                                positionMs = posMs,
+                                durationMs = durMs,
+                                seriesId = s.seriesId,
+                                seriesName = s.seriesName,
+                                episodeId = s.episodeId
+                            )
+                        }
+                    )
+                }
             }
         }
     }
