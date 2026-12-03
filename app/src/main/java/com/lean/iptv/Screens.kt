@@ -37,9 +37,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -54,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 // Gentle blended palette: slate blue, seafoam teal, and soft warm sand (no purple)
 private val BlendedBackdrop = Brush.linearGradient(
@@ -601,10 +606,17 @@ fun ItemsScreen(state: AppState, kind: Kind, category: Category, onItem: (Item) 
 
 @Composable
 fun EpisodesScreen(state: AppState, series: Item, onEpisode: (Episode) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(state.episodeCache[series.id] == null) }
     var error by remember { mutableStateOf<String?>(null) }
     val lastSelectedId = state.lastEpisodeBySeries[series.id]
     val listState = remember(series.id) { LazyListState() }
+
+    var activeDownloadId by remember(series.id) { mutableStateOf<String?>(null) }
+    var downloadSpeedMbps by remember(series.id) { mutableFloatStateOf(0f) }
+    var downloadStatus by remember(series.id) { mutableStateOf("") }
+    val downloadedIds = remember(series.id) { mutableStateListOf<String>() }
 
     LaunchedEffect(series.id) {
         if (state.episodeCache[series.id] == null) {
@@ -622,6 +634,17 @@ fun EpisodesScreen(state: AppState, series: Item, onEpisode: (Episode) -> Unit) 
     }
 
     val episodes = state.episodeCache[series.id] ?: emptyList()
+
+    LaunchedEffect(series.id, episodes.size) {
+        downloadedIds.clear()
+        for (ep in episodes) {
+            val mId = "ep_${series.id}_${ep.id}"
+            if (OfflineDownloads.isDownloaded(context, mId)) {
+                downloadedIds.add(ep.id)
+            }
+        }
+    }
+
     val groupedBySeason = remember(episodes) {
         episodes
             .groupBy { parseSeasonNum(it.season) }
@@ -654,6 +677,37 @@ fun EpisodesScreen(state: AppState, series: Item, onEpisode: (Episode) -> Unit) 
         }
     }
 
+    fun triggerEpisodeDownload(ep: Episode) {
+        val api = state.api ?: return
+        val mediaId = "ep_${series.id}_${ep.id}"
+        if (activeDownloadId != null || mediaId in downloadedIds || OfflineDownloads.isDownloaded(context, mediaId)) {
+            return
+        }
+        val epUrl = api.episodeUrl(ep)
+        activeDownloadId = ep.id
+        downloadSpeedMbps = 0f
+        downloadStatus = "S${ep.season}E${ep.number}: Starting..."
+
+        scope.launch {
+            val res = OfflineDownloads.downloadToDevice(context, mediaId, epUrl) { pct, dlMb, totMb, speed ->
+                downloadSpeedMbps = speed
+                downloadStatus = if (pct != null && totMb != null) {
+                    String.format("S${ep.season}E${ep.number}: %d%% (%.1f / %.1f MB)", pct, dlMb, totMb)
+                } else {
+                    String.format("S${ep.season}E${ep.number}: %.1f MB", dlMb)
+                }
+            }
+            activeDownloadId = null
+            downloadSpeedMbps = 0f
+            res.onSuccess {
+                if (ep.id !in downloadedIds) downloadedIds.add(ep.id)
+                downloadStatus = "S${ep.season}E${ep.number}: Saved offline"
+            }.onFailure { err ->
+                downloadStatus = "S${ep.season}E${ep.number}: Failed (${err.message ?: "error"})"
+            }
+        }
+    }
+
     Column(
         Modifier
             .fillMaxSize()
@@ -677,6 +731,34 @@ fun EpisodesScreen(state: AppState, series: Item, onEpisode: (Episode) -> Unit) 
             if (loading) {
                 Spacer(Modifier.width(8.dp))
                 CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = AccentTeal)
+            }
+        }
+
+        if (activeDownloadId != null || downloadStatus.isNotEmpty()) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(CardSurface)
+                    .border(1.dp, BorderSoft, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    String.format("Download speed: %.1f Mbps", downloadSpeedMbps),
+                    color = AccentSand,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                if (downloadStatus.isNotEmpty()) {
+                    Text(
+                        downloadStatus,
+                        color = TextSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 
@@ -718,6 +800,8 @@ fun EpisodesScreen(state: AppState, series: Item, onEpisode: (Episode) -> Unit) 
                 val isLast = ep.id == lastSelectedId
                 val mediaId = "ep_${series.id}_${ep.id}"
                 val savedEntry = state.continueWatching.firstOrNull { it.id == mediaId }
+                val isSavedOffline = ep.id in downloadedIds || OfflineDownloads.isDownloaded(context, mediaId)
+                val isDownloadingThis = activeDownloadId == ep.id
                 val cardBg = if (isLast) CardSurfaceActive else CardSurface
                 val cardBorder = if (isLast) BorderHighlight else BorderSoft
 
@@ -758,6 +842,7 @@ fun EpisodesScreen(state: AppState, series: Item, onEpisode: (Episode) -> Unit) 
                             overflow = TextOverflow.Ellipsis
                         )
                         val meta = when {
+                            isSavedOffline -> "S${ep.season} · Offline ready"
                             savedEntry != null && savedEntry.positionMs > 0L ->
                                 "S${ep.season} · Resume at ${formatMin(savedEntry.positionMs)}"
                             isLast -> "S${ep.season} · Last watched"
@@ -765,8 +850,24 @@ fun EpisodesScreen(state: AppState, series: Item, onEpisode: (Episode) -> Unit) 
                         }
                         Text(
                             meta,
-                            color = if (isLast) AccentSand else TextSecondary,
+                            color = if (isSavedOffline) AccentTeal else if (isLast) AccentSand else TextSecondary,
                             fontSize = 12.sp
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    TextButton(
+                        onClick = { triggerEpisodeDownload(ep) },
+                        enabled = !isSavedOffline && !isDownloadingThis && activeDownloadId == null
+                    ) {
+                        Text(
+                            text = when {
+                                isSavedOffline -> "Saved"
+                                isDownloadingThis -> "DL..."
+                                else -> "Download"
+                            },
+                            color = if (isSavedOffline) AccentTeal else AccentSand,
+                            fontSize = 12.sp,
+                            maxLines = 1
                         )
                     }
                 }
