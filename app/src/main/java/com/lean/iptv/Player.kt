@@ -64,8 +64,8 @@ object PlayerHolder {
     var player: PlayerControl? = null
 }
 
-// Steady low-latency buffer steps (ms) for live TV
-private val liveSteps = listOf(600, 1000, 1500, 2500, 4000)
+// Tight live buffer steps (ms) for low-latency live TV
+private val liveSteps = listOf(250, 400, 600, 1000, 1500)
 
 // Seconds of movie/episode video kept downloaded ahead
 private const val VOD_CACHE_SEC = 30
@@ -74,12 +74,11 @@ private const val VOD_CACHE_SEC = 30
 private const val NEXT_EP_WINDOW_MS = 90_000L
 
 // Playback speed used by the Catch up button
-private const val CATCH_UP_RATE = 1.3f
+private const val CATCH_UP_RATE = 1.45f
 
 // The three stream formats we can toggle between
 private val formatNames = listOf(".ts", ".m3u8 (HLS)", "no extension")
 
-// Derives alternate live stream variants from .../live/USER/PASS/ID.ts
 private fun liveVariant(url: String, mode: Int): String {
     if (mode == 0) return url
     val base = url.removeSuffix(".ts")
@@ -100,6 +99,18 @@ private fun clock(ms: Long): String {
     return if (h > 0) String.format("%d:%02d:%02d", h, m, sec) else String.format("%d:%02d", m, sec)
 }
 
+private fun isEnglishLabel(name: String?): Boolean {
+    if (name.isNullOrBlank()) return false
+    val lower = name.lowercase()
+    return lower.contains("english") ||
+        Regex("""\beng\b""").containsMatchIn(lower) ||
+        Regex("""\ben\b""").containsMatchIn(lower) ||
+        lower.contains("[eng]") ||
+        lower.contains("(eng)") ||
+        lower.contains("[en]") ||
+        lower.contains("(en)")
+}
+
 private fun Context.findComponentActivity(): ComponentActivity? {
     var c: Context = this
     while (c is ContextWrapper) {
@@ -113,7 +124,6 @@ class ViewState {
     var layout: VLCVideoLayout? = null
     var attachedLayout: VLCVideoLayout? = null
     var attached = false
-    var stopped = false
 }
 
 class VlcSession(context: Context) : PlayerControl {
@@ -121,7 +131,7 @@ class VlcSession(context: Context) : PlayerControl {
         context.applicationContext,
         arrayListOf(
             "--http-reconnect",
-            "--audio-language=eng,en",
+            "--audio-language=eng,en,English",
             "--clock-jitter=0",
             "--clock-synchro=0",
             "--adaptive-maxwidth=1280",
@@ -135,6 +145,12 @@ class VlcSession(context: Context) : PlayerControl {
 
     @Volatile
     var released = false
+
+    @Volatile
+    var manualAudioChosen = false
+
+    @Volatile
+    var manualSubChosen = false
 
     override fun pause() {
         userPaused = true
@@ -168,9 +184,34 @@ class VlcSession(context: Context) : PlayerControl {
         }
     }
 
+    /**
+     * Forces an English dub audio track whenever present in the stream,
+     * leaving subtitles untouched unless manually switched.
+     */
+    fun enforceEnglishDub(): String {
+        if (released) return ""
+        return try {
+            val audioTracks = mediaPlayer.audioTracks?.filter { it.id >= 0 } ?: emptyList()
+            if (audioTracks.isEmpty()) return ""
+
+            if (!manualAudioChosen) {
+                val engTrack = audioTracks.firstOrNull { isEnglishLabel(it.name) }
+                if (engTrack != null && mediaPlayer.audioTrack != engTrack.id) {
+                    mediaPlayer.audioTrack = engTrack.id
+                }
+            }
+
+            audioTracks.firstOrNull { it.id == mediaPlayer.audioTrack }?.name ?: "Default"
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     fun start(source: String, live: Boolean, bufferMs: Int, startSec: Int) {
         if (released) return
         userPaused = false
+        manualAudioChosen = false
+        manualSubChosen = false
         try {
             val isLocalFile = !live && !source.startsWith("http://") && !source.startsWith("https://")
             val media = if (isLocalFile) {
@@ -181,7 +222,7 @@ class VlcSession(context: Context) : PlayerControl {
                 setHWDecoderEnabled(true, false)
                 addOption(":network-caching=$bufferMs")
                 addOption(":http-reconnect")
-                addOption(":audio-language=eng,en")
+                addOption(":audio-language=eng,en,English")
                 if (live) {
                     addOption(":live-caching=$bufferMs")
                     addOption(":clock-jitter=0")
@@ -251,7 +292,7 @@ fun PlayerScreen(
     val session = remember(url, downloadKey) { VlcSession(context) }
     val viewState = remember(url, downloadKey) { ViewState() }
 
-    var liveMs by remember { mutableIntStateOf(prefs.getInt("live_buf_ms_v10", 1000)) }
+    var liveMs by remember { mutableIntStateOf(prefs.getInt("live_buf_ms_v10", 500)) }
     val movieSec = VOD_CACHE_SEC
     var liveFmt by remember { mutableIntStateOf(prefs.getInt("live_fmt_v1", 0).coerceIn(0, 2)) }
     var restartKey by remember { mutableIntStateOf(0) }
@@ -265,6 +306,8 @@ fun PlayerScreen(
     var status by remember(url) { mutableStateOf("") }
     var catchUp by remember(url) { mutableStateOf(false) }
     var gainedMs by remember(url) { mutableLongStateOf(0L) }
+    var audioLabel by remember(url) { mutableStateOf("") }
+    var subLabel by remember(url) { mutableStateOf("Off") }
 
     var showControls by remember { mutableStateOf(false) }
     var touchStamp by remember { mutableIntStateOf(0) }
@@ -273,6 +316,20 @@ fun PlayerScreen(
     var lengthMs by remember(url) { mutableLongStateOf(0L) }
     var progress by remember(url) { mutableFloatStateOf(0f) }
     var scrubbing by remember(url) { mutableStateOf(false) }
+
+    fun syncTrackLabels() {
+        if (session.released) return
+        try {
+            val aTracks = session.mediaPlayer.audioTracks?.filter { it.id >= 0 } ?: emptyList()
+            val curA = aTracks.firstOrNull { it.id == session.mediaPlayer.audioTrack }
+            audioLabel = curA?.name ?: if (aTracks.isEmpty()) "Single" else "Default"
+
+            val sTracks = session.mediaPlayer.spuTracks?.filter { it.id >= 0 } ?: emptyList()
+            val curS = sTracks.firstOrNull { it.id == session.mediaPlayer.spuTrack }
+            subLabel = curS?.name ?: "Off"
+        } catch (_: Exception) {
+        }
+    }
 
     fun ensureSurfaceAndPlay(forceReattach: Boolean) {
         if (session.released) return
@@ -305,7 +362,10 @@ fun PlayerScreen(
     fun toggleHud() {
         val next = !showControls
         showControls = next
-        if (next) touchStamp++
+        if (next) {
+            touchStamp++
+            syncTrackLabels()
+        }
         setSystemBarsVisible(next)
     }
 
@@ -377,6 +437,10 @@ fun PlayerScreen(
                     errorCount = 0
                     errorStamp = 0L
                     status = ""
+                    if (!live) {
+                        session.enforceEnglishDub()
+                        syncTrackLabels()
+                    }
                     if (!live && pendingSeekMs > 2_000L) {
                         val seekTarget = pendingSeekMs
                         pendingSeekMs = 0L
@@ -386,6 +450,12 @@ fun PlayerScreen(
                             }
                         } catch (_: Exception) {
                         }
+                    }
+                }
+                MediaPlayer.Event.ESAdded -> {
+                    if (!live && hasPlayed) {
+                        session.enforceEnglishDub()
+                        syncTrackLabels()
                     }
                 }
                 MediaPlayer.Event.Buffering -> {
@@ -506,6 +576,10 @@ fun PlayerScreen(
                 }
 
                 ticks++
+                if (!live && ticks <= 6 && hasPlayed) {
+                    session.enforceEnglishDub()
+                    syncTrackLabels()
+                }
                 if (!live && ticks % 10 == 0 && resumeMs > 1_000L) {
                     onProgress?.invoke(resumeMs, lengthMs)
                 }
@@ -649,6 +723,50 @@ fun PlayerScreen(
         }
     }
 
+    fun cycleAudioTrack() {
+        if (session.released) return
+        try {
+            val tracks = session.mediaPlayer.audioTracks?.filter { it.id >= 0 } ?: return
+            if (tracks.isEmpty()) return
+            session.manualAudioChosen = true
+            val curId = session.mediaPlayer.audioTrack
+            val idx = tracks.indexOfFirst { it.id == curId }
+            val next = tracks[(idx + 1) % tracks.size]
+            session.mediaPlayer.audioTrack = next.id
+            audioLabel = next.name ?: "Track ${next.id}"
+        } catch (_: Exception) {
+        }
+    }
+
+    fun cycleSubtitleTrack() {
+        if (session.released) return
+        try {
+            val tracks = session.mediaPlayer.spuTracks?.filter { it.id >= 0 } ?: emptyList()
+            session.manualSubChosen = true
+            if (tracks.isEmpty()) {
+                session.mediaPlayer.spuTrack = -1
+                subLabel = "None"
+                return
+            }
+            val curId = session.mediaPlayer.spuTrack
+            if (curId < 0) {
+                session.mediaPlayer.spuTrack = tracks.first().id
+                subLabel = tracks.first().name ?: "On"
+            } else {
+                val idx = tracks.indexOfFirst { it.id == curId }
+                if (idx >= 0 && idx + 1 < tracks.size) {
+                    val next = tracks[idx + 1]
+                    session.mediaPlayer.spuTrack = next.id
+                    subLabel = next.name ?: "Track ${next.id}"
+                } else {
+                    session.mediaPlayer.spuTrack = -1
+                    subLabel = "Off"
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     val nearEndOfEpisode = !live &&
         hasNextEpisode &&
         onNextEpisode != null &&
@@ -716,7 +834,7 @@ fun PlayerScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(title, color = Color.White, maxLines = 1, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { touchStamp++; onEnterPip() }) { Text("PiP", color = Color.White) }
+                    TextButton(onClick = { touchStamp++; onEnterPip() }) { Text("PiP", color = Color.White, maxLines = 1) }
                 }
             }
 
@@ -792,13 +910,23 @@ fun PlayerScreen(
                     Text(clock(timeMs), color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f))
                     Text(clock(lengthMs), color = Color.White, fontSize = 12.sp)
                 }
+                if (audioLabel.isNotEmpty()) {
+                    Text(
+                        "Audio: $audioLabel  |  Subs: $subLabel",
+                        color = Color(0xFF9EC8C6),
+                        fontSize = 11.sp,
+                        maxLines = 1
+                    )
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { touchStamp++; seekBy(-30_000L) }) { Text("-30 s", color = Color.White) }
+                    TextButton(onClick = { touchStamp++; seekBy(-30_000L) }) { Text("-30s", color = Color.White, maxLines = 1) }
                     TextButton(onClick = { touchStamp++; togglePlay() }) {
-                        Text(if (playing) "Pause" else "Play", color = Color.White)
+                        Text(if (playing) "Pause" else "Play", color = Color.White, maxLines = 1)
                     }
-                    TextButton(onClick = { touchStamp++; seekBy(30_000L) }) { Text("+30 s", color = Color.White) }
-                    TextButton(onClick = { touchStamp++; onEnterPip() }) { Text("PiP", color = Color.White) }
+                    TextButton(onClick = { touchStamp++; seekBy(30_000L) }) { Text("+30s", color = Color.White, maxLines = 1) }
+                    TextButton(onClick = { touchStamp++; cycleAudioTrack() }) { Text("Audio", color = Color.Yellow, maxLines = 1) }
+                    TextButton(onClick = { touchStamp++; cycleSubtitleTrack() }) { Text("Subs", color = Color.White, maxLines = 1) }
+                    TextButton(onClick = { touchStamp++; onEnterPip() }) { Text("PiP", color = Color.White, maxLines = 1) }
                     if (nearEndOfEpisode) {
                         TextButton(
                             onClick = {
@@ -808,7 +936,7 @@ fun PlayerScreen(
                                 onNextEpisode?.invoke()
                             }
                         ) {
-                            Text("Next Ep", color = Color.Yellow)
+                            Text("Next", color = Color.Yellow, maxLines = 1)
                         }
                     }
                 }
