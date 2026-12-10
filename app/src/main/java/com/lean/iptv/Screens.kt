@@ -112,11 +112,11 @@ private fun parseSeasonNum(rawSeason: Any?): Int {
     return digits ?: 1
 }
 
-private fun safeItemKey(item: Item): String {
+private fun safeItemSearchText(item: Item): String {
     return try {
         val k: String? = item.key
         val n: String? = item.name
-        (k?.takeIf { it.isNotBlank() } ?: n.orEmpty()).lowercase()
+        "${n.orEmpty()} ${k.orEmpty()}".lowercase()
     } catch (_: Throwable) {
         ""
     }
@@ -343,14 +343,14 @@ fun HomeScreen(
         debouncedQuery.lowercase().split(" ").filter { it.isNotEmpty() }
     }
     val found = remember(lib, debouncedQuery, state.dataSaver, kind) {
-        if (debouncedQuery.isEmpty() || lib == null) {
+        if (debouncedQuery.isEmpty() || lib.isNullOrEmpty()) {
             emptyList()
         } else {
             try {
                 val snapshot = lib.toList()
                 val result = ArrayList<Item>(minOf(snapshot.size, 300))
                 for (item in snapshot) {
-                    val searchText = safeItemKey(item)
+                    val searchText = safeItemSearchText(item)
                     if (kind != Kind.LIVE && state.dataSaver && isUhd(searchText)) continue
                     var matchesAll = true
                     for (w in words) {
@@ -552,22 +552,28 @@ fun HomeScreen(
                 items(cats) { c -> ListRow(c.name) { onCategory(c) } }
             }
         } else {
-            if (state.libraryLoading[kind] == true && lib == null) {
+            if (state.libraryLoading[kind] == true && lib.isNullOrEmpty()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = AccentTeal)
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        "Loading the full list (first search only)...",
+                        "Loading ${kind.label.lowercase()} library...",
                         color = TextSecondary,
                         fontSize = 12.sp
                     )
                 }
-            } else if (state.libraryError != null && lib == null) {
+            } else if (state.libraryError != null && lib.isNullOrEmpty()) {
                 Text(state.libraryError ?: "", color = AccentSoftRed, fontSize = 12.sp)
+            } else if (lib.isNullOrEmpty()) {
+                Text(
+                    "No ${kind.label.lowercase()} items loaded in library (${kind.name})",
+                    color = TextSecondary,
+                    fontSize = 12.sp
+                )
             } else {
                 SectionLabel(
                     if (found.size >= 300) "Showing First 300 Matches"
-                    else "${found.size} Results"
+                    else "${found.size} Results (${lib.size} indexed)"
                 )
             }
             LazyColumn(
