@@ -318,8 +318,9 @@ fun HomeScreen(
     val cats = state.categories[kind] ?: emptyList()
     val rawQuery = state.query.trim()
     var debouncedQuery by remember(kind) { mutableStateOf(rawQuery) }
+    var retryTick by remember(kind) { mutableIntStateOf(0) }
 
-    LaunchedEffect(kind) {
+    LaunchedEffect(kind, retryTick) {
         try {
             state.loadCategories(kind)
             state.loadLibrary(kind)
@@ -339,6 +340,18 @@ fun HomeScreen(
     }
 
     val lib = state.library[kind]
+
+    LaunchedEffect(debouncedQuery, kind, lib?.size) {
+        if (debouncedQuery.isNotEmpty() && lib.isNullOrEmpty() && state.libraryLoading[kind] != true) {
+            try {
+                state.loadLibrary(kind)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     val words = remember(debouncedQuery) {
         debouncedQuery.lowercase().split(" ").filter { it.isNotEmpty() }
     }
@@ -565,11 +578,20 @@ fun HomeScreen(
             } else if (state.libraryError != null && lib.isNullOrEmpty()) {
                 Text(state.libraryError ?: "", color = AccentSoftRed, fontSize = 12.sp)
             } else if (lib.isNullOrEmpty()) {
-                Text(
-                    "No ${kind.label.lowercase()} items loaded in library (${kind.name})",
-                    color = TextSecondary,
-                    fontSize = 12.sp
-                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "No ${kind.label.lowercase()} items loaded in library (${kind.name})",
+                        color = TextSecondary,
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { retryTick++ }) {
+                        Text("Retry", color = AccentTeal, fontSize = 12.sp)
+                    }
+                }
             } else {
                 SectionLabel(
                     if (found.size >= 300) "Showing First 300 Matches"
