@@ -327,25 +327,31 @@ fun HomeScreen(
         debouncedQuery.lowercase().split(" ").filter { it.isNotEmpty() }
     }
     val found = remember(lib, debouncedQuery, state.dataSaver, kind) {
-        if (debouncedQuery.isEmpty() || lib == null) {
+        if (debouncedQuery.isEmpty() || lib.isNullOrEmpty()) {
             emptyList()
         } else {
-            val result = ArrayList<Item>(minOf(lib.size, 300))
-            for (item in lib) {
-                if (kind != Kind.LIVE && state.dataSaver && isUhd(item.key)) continue
-                var matchesAll = true
-                for (w in words) {
-                    if (!item.key.contains(w)) {
-                        matchesAll = false
-                        break
+            try {
+                val snapshot = lib.toList()
+                val result = ArrayList<Item>(minOf(snapshot.size, 300))
+                for (item in snapshot) {
+                    val searchText = item.key.lowercase()
+                    if (kind != Kind.LIVE && state.dataSaver && isUhd(searchText)) continue
+                    var matchesAll = true
+                    for (w in words) {
+                        if (!searchText.contains(w)) {
+                            matchesAll = false
+                            break
+                        }
+                    }
+                    if (matchesAll) {
+                        result.add(item)
+                        if (result.size >= 300) break
                     }
                 }
-                if (matchesAll) {
-                    result.add(item)
-                    if (result.size >= 300) break
-                }
+                result
+            } catch (_: Exception) {
+                emptyList()
             }
-            result
         }
     }
 
@@ -560,7 +566,12 @@ fun HomeScreen(
                 contentPadding = PaddingValues(bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(found) { item -> ListRow(item.name) { onItem(item) } }
+                items(
+                    items = found,
+                    key = { item -> "${item.id}_${item.name.hashCode()}" }
+                ) { item ->
+                    ListRow(item.name) { onItem(item) }
+                }
             }
         }
     }
