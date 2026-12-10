@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -109,6 +110,26 @@ private fun parseSeasonNum(rawSeason: Any?): Int {
     }
     val digits = Regex("""\d+""").find(trimmed)?.value?.toIntOrNull()
     return digits ?: 1
+}
+
+private fun safeItemKey(item: Item): String {
+    return try {
+        val k: String? = item.key
+        val n: String? = item.name
+        (k?.takeIf { it.isNotBlank() } ?: n.orEmpty()).lowercase()
+    } catch (_: Throwable) {
+        ""
+    }
+}
+
+private fun safeItemName(item: Item): String {
+    return try {
+        val n: String? = item.name
+        val k: String? = item.key
+        n?.takeIf { it.isNotBlank() } ?: k.orEmpty().ifBlank { "Untitled" }
+    } catch (_: Throwable) {
+        "Untitled"
+    }
 }
 
 @Composable
@@ -210,17 +231,7 @@ fun LoginScreen(state: AppState, onLogin: () -> Unit) {
         OutlinedTextField(
             value = state.host,
             onValueChange = { state.host = it },
-            label = { Text("Primary Xtream URL") },
-            singleLine = true,
-            colors = blendedFieldColors(),
-            shape = RoundedCornerShape(14.dp),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-            modifier = Modifier.fillMaxWidth()
-        )
-        OutlinedTextField(
-            value = state.backupHost,
-            onValueChange = { state.backupHost = it },
-            label = { Text("Backup Xtream URL (optional)") },
+            label = { Text("Xtream URL") },
             singleLine = true,
             colors = blendedFieldColors(),
             shape = RoundedCornerShape(14.dp),
@@ -309,8 +320,13 @@ fun HomeScreen(
     var debouncedQuery by remember(kind) { mutableStateOf(rawQuery) }
 
     LaunchedEffect(kind) {
-        state.loadCategories(kind)
-        state.loadLibrary(kind)
+        try {
+            state.loadCategories(kind)
+            state.loadLibrary(kind)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+        }
     }
 
     LaunchedEffect(rawQuery, kind) {
@@ -327,14 +343,14 @@ fun HomeScreen(
         debouncedQuery.lowercase().split(" ").filter { it.isNotEmpty() }
     }
     val found = remember(lib, debouncedQuery, state.dataSaver, kind) {
-        if (debouncedQuery.isEmpty() || lib.isNullOrEmpty()) {
+        if (debouncedQuery.isEmpty() || lib == null) {
             emptyList()
         } else {
             try {
                 val snapshot = lib.toList()
                 val result = ArrayList<Item>(minOf(snapshot.size, 300))
                 for (item in snapshot) {
-                    val searchText = item.key.lowercase()
+                    val searchText = safeItemKey(item)
                     if (kind != Kind.LIVE && state.dataSaver && isUhd(searchText)) continue
                     var matchesAll = true
                     for (w in words) {
@@ -349,7 +365,7 @@ fun HomeScreen(
                     }
                 }
                 result
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 emptyList()
             }
         }
@@ -376,11 +392,6 @@ fun HomeScreen(
                 letterSpacing = (-0.4).sp,
                 modifier = Modifier.weight(1f)
             )
-            if (state.backupHost.isNotBlank()) {
-                TextButton(onClick = { state.swapHosts() }) {
-                    Text("Swap URL", color = AccentTeal, fontSize = 13.sp)
-                }
-            }
             TextButton(onClick = onLogout) {
                 Text("Log out", color = AccentSoftRed, fontSize = 13.sp)
             }
@@ -566,11 +577,11 @@ fun HomeScreen(
                 contentPadding = PaddingValues(bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(
+                itemsIndexed(
                     items = found,
-                    key = { item -> "${item.id}_${item.name.hashCode()}" }
-                ) { item ->
-                    ListRow(item.name) { onItem(item) }
+                    key = { index, _ -> "search_${kind.name}_${debouncedQuery}_$index" }
+                ) { _, item ->
+                    ListRow(safeItemName(item)) { onItem(item) }
                 }
             }
         }
