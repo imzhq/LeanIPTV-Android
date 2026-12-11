@@ -362,9 +362,9 @@ class AppState(
             BufferedWriter(FileWriter(f, false), 16_384).use { bw ->
                 for (item in list) {
                     bw.write(item.id)
-                    bw.write('\t')
+                    bw.append('\t')
                     bw.write(item.ext)
-                    bw.write('\t')
+                    bw.append('\t')
                     bw.write(item.name)
                     bw.newLine()
                 }
