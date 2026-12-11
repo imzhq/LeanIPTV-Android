@@ -457,7 +457,7 @@ class AppState(private val prefs: SharedPreferences) {
         }
     }
 
-    fun setMovieLanguage(langCode: String) {
+    fun selectMovieLanguage(langCode: String) {
         movieLanguage = langCode
         prefs.edit().putString("movie_lang_v1", langCode).apply()
     }
