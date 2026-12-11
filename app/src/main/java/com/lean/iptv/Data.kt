@@ -1,6 +1,8 @@
 package com.lean.iptv
 
 import android.content.SharedPreferences
+import android.util.JsonReader
+import android.util.JsonToken
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -9,12 +11,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -64,6 +65,22 @@ private fun JSONObject.str(key: String): String? {
     return if (v.isNullOrEmpty()) null else v
 }
 
+private fun JsonReader.nextScalarAsString(): String? {
+    return when (peek()) {
+        JsonToken.NULL -> {
+            nextNull()
+            null
+        }
+        JsonToken.STRING -> nextString().takeIf { it.isNotEmpty() }
+        JsonToken.NUMBER -> nextString().takeIf { it.isNotEmpty() }
+        JsonToken.BOOLEAN -> nextBoolean().toString()
+        else -> {
+            skipValue()
+            null
+        }
+    }
+}
+
 class Api(host: String, username: String, password: String) {
     private val base: String
     private val u = username.trim()
@@ -102,19 +119,58 @@ class Api(host: String, username: String, password: String) {
         }
     }
 
-    suspend fun items(kind: Kind, categoryId: String?): List<Item> {
+    /**
+     * Streams JSON items directly from the HTTP socket with JsonReader
+     * so huge movie/live catalogs don't allocate massive Strings or JSONArray trees.
+     */
+    suspend fun items(kind: Kind, categoryId: String?): List<Item> = withContext(Dispatchers.IO) {
         val extra = if (categoryId != null) listOf("category_id" to categoryId) else emptyList()
-        val text = withContext(Dispatchers.IO) { httpGet(apiUrl(kind.itemAction, extra), 90000) }
-        return withContext(Dispatchers.Default) {
-            val arr = JSONArray(text)
-            val out = ArrayList<Item>(arr.length())
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val id = o.str("stream_id") ?: o.str("series_id") ?: continue
-                val name = o.str("name") ?: "Unknown"
-                out.add(Item(id, name, o.str("container_extension") ?: "mp4", name.lowercase()))
+        val conn = URL(apiUrl(kind.itemAction, extra)).openConnection() as HttpURLConnection
+        try {
+            conn.connectTimeout = 25_000
+            conn.readTimeout = 90_000
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0")
+            val code = conn.responseCode
+            if (code != 200) throw IOException("HTTP $code")
+
+            val out = ArrayList<Item>()
+            JsonReader(InputStreamReader(conn.inputStream.buffered(32_768), Charsets.UTF_8)).use { reader ->
+                reader.isLenient = true
+                if (reader.peek() != JsonToken.BEGIN_ARRAY) {
+                    return@withContext emptyList()
+                }
+                reader.beginArray()
+                while (reader.hasNext()) {
+                    if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                        reader.skipValue()
+                        continue
+                    }
+                    reader.beginObject()
+                    var id: String? = null
+                    var name: String? = null
+                    var ext: String? = null
+                    while (reader.hasNext()) {
+                        when (reader.nextName()) {
+                            "stream_id", "series_id" -> {
+                                val v = reader.nextScalarAsString()
+                                if (id == null && v != null) id = v
+                            }
+                            "name" -> name = reader.nextScalarAsString()
+                            "container_extension" -> ext = reader.nextScalarAsString()
+                            else -> reader.skipValue()
+                        }
+                    }
+                    reader.endObject()
+                    if (id != null) {
+                        val safeName = name ?: "Unknown"
+                        out.add(Item(id, safeName, ext ?: "mp4", safeName.lowercase()))
+                    }
+                }
+                reader.endArray()
             }
             out
+        } finally {
+            conn.disconnect()
         }
     }
 
@@ -423,7 +479,7 @@ class AppState(private val prefs: SharedPreferences) {
 
     suspend fun loadLibrary(k: Kind) {
         val a = api ?: return
-        if (library[k] != null || libraryLoading[k] == true) return
+        if (!library[k].isNullOrEmpty() || libraryLoading[k] == true) return
         libraryLoading[k] = true
         libraryError = null
         try {
@@ -434,58 +490,51 @@ class AppState(private val prefs: SharedPreferences) {
             }
             val cats = categories[k] ?: a.categories(k).also { categories[k] = it }
             if (cats.isNotEmpty()) {
-                library[k] = mergeItemsByCategories(a, k, cats)
-            } else {
-                library[k] = emptyList()
+                val merged = LinkedHashMap<String, Item>()
+                for (c in cats) {
+                    try {
+                        for (item in a.items(k, c.id)) {
+                            merged[item.id] = item
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                    }
+                }
+                if (merged.isNotEmpty()) {
+                    library[k] = merged.values.toList()
+                }
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
             val cats = categories[k].orEmpty()
             if (cats.isNotEmpty()) {
                 try {
-                    library[k] = mergeItemsByCategories(a, k, cats)
-                    return
+                    val merged = LinkedHashMap<String, Item>()
+                    for (c in cats) {
+                        try {
+                            for (item in a.items(k, c.id)) {
+                                merged[item.id] = item
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    if (merged.isNotEmpty()) {
+                        library[k] = merged.values.toList()
+                        return
+                    }
                 } catch (ce: CancellationException) {
                     throw ce
-                } catch (_: Exception) {
+                } catch (_: Throwable) {
                 }
             }
-            libraryError = "Could not load the search list: ${e.message}"
+            libraryError = "Could not load the search list: ${t.message ?: t.javaClass.simpleName}"
         } finally {
             libraryLoading[k] = false
         }
-    }
-
-    private suspend fun mergeItemsByCategories(
-        a: Api,
-        k: Kind,
-        cats: List<Category>
-    ): List<Item> = withContext(Dispatchers.IO) {
-        val merged = LinkedHashMap<String, Item>()
-        val lock = Any()
-        val concurrency = 4
-        for (chunk in cats.chunked(concurrency)) {
-            val results = chunk.map { cat ->
-                async {
-                    try {
-                        a.items(k, cat.id)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        emptyList()
-                    }
-                }
-            }.awaitAll()
-            synchronized(lock) {
-                for (list in results) {
-                    for (item in list) {
-                        merged[item.id] = item
-                    }
-                }
-            }
-        }
-        merged.values.toList()
     }
 
     fun setSaver(v: Boolean) {
