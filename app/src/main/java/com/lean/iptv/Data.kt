@@ -425,10 +425,47 @@ class AppState(private val prefs: SharedPreferences) {
         libraryLoading[k] = true
         libraryError = null
         try {
-            library[k] = a.items(k, null)
+            val fullList = a.items(k, null)
+            if (fullList.isNotEmpty()) {
+                library[k] = fullList
+                return
+            }
+            val cats = categories[k] ?: a.categories(k).also { categories[k] = it }
+            if (cats.isNotEmpty()) {
+                val merged = LinkedHashMap<String, Item>()
+                for (c in cats) {
+                    try {
+                        for (item in a.items(k, c.id)) {
+                            merged[item.id] = item
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                    }
+                }
+                library[k] = merged.values.toList()
+            } else {
+                library[k] = emptyList()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            val cats = categories[k].orEmpty()
+            if (cats.isNotEmpty()) {
+                try {
+                    val merged = LinkedHashMap<String, Item>()
+                    for (c in cats) {
+                        for (item in a.items(k, c.id)) {
+                            merged[item.id] = item
+                        }
+                    }
+                    library[k] = merged.values.toList()
+                    return
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                }
+            }
             libraryError = "Could not load the search list: ${e.message}"
         } finally {
             libraryLoading[k] = false
