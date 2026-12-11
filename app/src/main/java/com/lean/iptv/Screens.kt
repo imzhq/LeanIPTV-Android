@@ -64,13 +64,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-// Gentle blended palette: slate blue, seafoam teal, and soft warm sand (no purple)
 private val BlendedBackdrop = Brush.linearGradient(
     colors = listOf(
-        Color(0xFF1A2A3A), // soft slate-blue
-        Color(0xFF1C353B), // calm blended teal
-        Color(0xFF233446), // muted steel-blue
-        Color(0xFF2F2C27)  // gentle warm sand blend
+        Color(0xFF1A2A3A),
+        Color(0xFF1C353B),
+        Color(0xFF233446),
+        Color(0xFF2F2C27)
     ),
     start = Offset(0f, 0f),
     end = Offset(1050f, 1750f)
@@ -91,14 +90,14 @@ private val AccentSoftRed = Color(0xFFE88D8D)
 private data class LangOption(val code: String, val label: String)
 
 private val movieLanguages = listOf(
-    LangOption("ALL", "All Languages"),
-    LangOption("EN", "English (EN)"),
-    LangOption("AR", "Arabic (AR)"),
-    LangOption("FR", "French (FR)"),
-    LangOption("ES", "Spanish (ES)"),
-    LangOption("DE", "German (DE)"),
-    LangOption("TR", "Turkish (TR)"),
-    LangOption("HI", "Hindi (HI)")
+    LangOption("ALL", "All"),
+    LangOption("EN", "EN / English"),
+    LangOption("AR", "AR / Arabic"),
+    LangOption("FR", "FR / French"),
+    LangOption("ES", "ES / Spanish"),
+    LangOption("DE", "DE / German"),
+    LangOption("TR", "TR / Turkish"),
+    LangOption("HI", "HI / Hindi")
 )
 
 fun isUhd(key: String): Boolean =
@@ -127,58 +126,29 @@ private fun parseSeasonNum(rawSeason: Any?): Int {
     return digits ?: 1
 }
 
-private fun safeItemSearchText(item: Item): String {
-    return try {
-        val k: String? = item.key
-        val n: String? = item.name
-        "${n.orEmpty()} ${k.orEmpty()}".lowercase()
-    } catch (_: Throwable) {
-        ""
-    }
-}
-
-private fun safeItemName(item: Item): String {
-    return try {
-        val n: String? = item.name
-        val k: String? = item.key
-        n?.takeIf { it.isNotBlank() } ?: k.orEmpty().ifBlank { "Untitled" }
-    } catch (_: Throwable) {
-        "Untitled"
-    }
-}
-
-private fun matchesMovieLanguage(text: String, langCode: String): Boolean {
+private fun matchesMovieLanguage(lowerTitle: String, langCode: String): Boolean {
     if (langCode == "ALL") return true
-    val prefixMatch = Regex("""^\s*\[?\s*([a-z]{2,3})\s*\]?\s*[:|\-–—/]\s*""").find(text)
-    val tagMatch = Regex("""[\[(]([a-z]{2,3})[\])]""").find(text)
-    val detectedPrefix = prefixMatch?.groupValues?.getOrNull(1) ?: tagMatch?.groupValues?.getOrNull(1)
-
+    val t = lowerTitle.trim()
     return when (langCode) {
         "EN" -> {
-            if (text.contains("english") || detectedPrefix in setOf("en", "eng", "uk", "us")) {
-                true
-            } else {
-                // Exclude titles explicitly tagged with another language prefix/tag
-                val foreignTags = setOf(
-                    "ar", "ara", "fr", "fra", "fre", "es", "spa", "de", "ger", "deu",
-                    "tr", "tur", "hi", "hin", "ur", "urd", "it", "ita", "pt", "por",
-                    "ru", "rus", "nl", "nld", "sv", "swe", "pl", "pol", "ro", "ron"
-                )
-                detectedPrefix !in foreignTags &&
-                    !text.contains("arabic") &&
-                    !text.contains("french") &&
-                    !text.contains("spanish") &&
-                    !text.contains("german") &&
-                    !text.contains("turkish") &&
-                    !text.contains("hindi")
-            }
+            val hasExplicitForeign =
+                t.startsWith("ar ") || t.startsWith("ar|") || t.startsWith("ar-") || t.startsWith("[ar]") ||
+                    t.startsWith("fr ") || t.startsWith("fr|") || t.startsWith("fr-") || t.startsWith("[fr]") ||
+                    t.startsWith("es ") || t.startsWith("es|") || t.startsWith("es-") || t.startsWith("[es]") ||
+                    t.startsWith("de ") || t.startsWith("de|") || t.startsWith("de-") || t.startsWith("[de]") ||
+                    t.startsWith("tr ") || t.startsWith("tr|") || t.startsWith("tr-") || t.startsWith("[tr]") ||
+                    t.startsWith("hi ") || t.startsWith("hi|") || t.startsWith("hi-") || t.startsWith("[hi]") ||
+                    t.startsWith("ur ") || t.startsWith("ur|") || t.startsWith("ur-") || t.startsWith("[ur]") ||
+                    t.contains("arabic") || t.contains("french") || t.contains("spanish") ||
+                    t.contains("german") || t.contains("turkish") || t.contains("hindi")
+            !hasExplicitForeign
         }
-        "AR" -> detectedPrefix in setOf("ar", "ara") || text.contains("arabic")
-        "FR" -> detectedPrefix in setOf("fr", "fra", "fre") || text.contains("french")
-        "ES" -> detectedPrefix in setOf("es", "spa") || text.contains("spanish")
-        "DE" -> detectedPrefix in setOf("de", "ger", "deu") || text.contains("german")
-        "TR" -> detectedPrefix in setOf("tr", "tur") || text.contains("turkish")
-        "HI" -> detectedPrefix in setOf("hi", "hin") || text.contains("hindi")
+        "AR" -> t.startsWith("ar ") || t.startsWith("ar|") || t.startsWith("ar-") || t.startsWith("[ar]") || t.contains("arabic")
+        "FR" -> t.startsWith("fr ") || t.startsWith("fr|") || t.startsWith("fr-") || t.startsWith("[fr]") || t.contains("french")
+        "ES" -> t.startsWith("es ") || t.startsWith("es|") || t.startsWith("es-") || t.startsWith("[es]") || t.contains("spanish")
+        "DE" -> t.startsWith("de ") || t.startsWith("de|") || t.startsWith("de-") || t.startsWith("[de]") || t.contains("german")
+        "TR" -> t.startsWith("tr ") || t.startsWith("tr|") || t.startsWith("tr-") || t.startsWith("[tr]") || t.contains("turkish")
+        "HI" -> t.startsWith("hi ") || t.startsWith("hi|") || t.startsWith("hi-") || t.startsWith("[hi]") || t.contains("hindi")
         else -> true
     }
 }
@@ -248,8 +218,6 @@ fun ListRow(text: String, onClick: () -> Unit) {
         Text("›", color = AccentTeal, fontSize = 20.sp)
     }
 }
-
-// MARK: Login
 
 @Composable
 fun LoginScreen(state: AppState, onLogin: () -> Unit) {
@@ -355,8 +323,6 @@ fun LoginScreen(state: AppState, onLogin: () -> Unit) {
     }
 }
 
-// MARK: Home (continue watching, tabs, search, categories)
-
 @Composable
 fun HomeScreen(
     state: AppState,
@@ -415,29 +381,25 @@ fun HomeScreen(
         if (debouncedQuery.isEmpty() || lib.isNullOrEmpty()) {
             emptyList()
         } else {
-            try {
-                val snapshot = lib.toList()
-                val result = ArrayList<Item>(minOf(snapshot.size, 300))
-                for (item in snapshot) {
-                    val searchText = safeItemSearchText(item)
-                    if (kind != Kind.LIVE && state.dataSaver && isUhd(searchText)) continue
-                    if (kind == Kind.MOVIES && !matchesMovieLanguage(searchText, state.movieLanguage)) continue
-                    var matchesAll = true
-                    for (w in words) {
-                        if (!searchText.contains(w)) {
-                            matchesAll = false
-                            break
-                        }
-                    }
-                    if (matchesAll) {
-                        result.add(item)
-                        if (result.size >= 300) break
+            val snapshot = lib.toList()
+            val result = ArrayList<Item>(minOf(snapshot.size, 300))
+            for (item in snapshot) {
+                val k = item.key
+                if (kind != Kind.LIVE && state.dataSaver && isUhd(k)) continue
+                if (kind == Kind.MOVIES && !matchesMovieLanguage(k, state.movieLanguage)) continue
+                var matchesAll = true
+                for (w in words) {
+                    if (!k.contains(w)) {
+                        matchesAll = false
+                        break
                     }
                 }
-                result
-            } catch (_: Throwable) {
-                emptyList()
+                if (matchesAll) {
+                    result.add(item)
+                    if (result.size >= 300) break
+                }
             }
+            result
         }
     }
 
@@ -712,14 +674,12 @@ fun HomeScreen(
                     items = found,
                     key = { index, _ -> "search_${kind.name}_${state.movieLanguage}_${debouncedQuery}_$index" }
                 ) { _, item ->
-                    ListRow(safeItemName(item)) { onItem(item) }
+                    ListRow(item.name) { onItem(item) }
                 }
             }
         }
     }
 }
-
-// MARK: One category
 
 @Composable
 fun ItemsScreen(state: AppState, kind: Kind, category: Category, onItem: (Item) -> Unit) {
@@ -779,8 +739,6 @@ fun ItemsScreen(state: AppState, kind: Kind, category: Category, onItem: (Item) 
         }
     }
 }
-
-// MARK: Episodes
 
 @Composable
 fun EpisodesScreen(state: AppState, series: Item, onEpisode: (Episode) -> Unit) {
