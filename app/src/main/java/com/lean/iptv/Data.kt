@@ -119,10 +119,6 @@ class Api(host: String, username: String, password: String) {
         }
     }
 
-    /**
-     * Streams JSON items directly from the HTTP socket with JsonReader
-     * so huge movie/live catalogs don't allocate massive Strings or JSONArray trees.
-     */
     suspend fun items(kind: Kind, categoryId: String?): List<Item> = withContext(Dispatchers.IO) {
         val extra = if (categoryId != null) listOf("category_id" to categoryId) else emptyList()
         val conn = URL(apiUrl(kind.itemAction, extra)).openConnection() as HttpURLConnection
@@ -230,6 +226,7 @@ class AppState(private val prefs: SharedPreferences) {
     var password by mutableStateOf(prefs.getString("pass", "") ?: "")
     var dataSaver by mutableStateOf(prefs.getBoolean("data_saver", true))
     var liveBufferMs by mutableIntStateOf(prefs.getInt("live_buf_ms_v6", 5000))
+    var movieLanguage by mutableStateOf(prefs.getString("movie_lang_v1", "ALL") ?: "ALL")
 
     var loading by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
@@ -535,6 +532,11 @@ class AppState(private val prefs: SharedPreferences) {
         } finally {
             libraryLoading[k] = false
         }
+    }
+
+    fun setMovieLanguage(langCode: String) {
+        movieLanguage = langCode
+        prefs.edit().putString("movie_lang_v1", langCode).apply()
     }
 
     fun setSaver(v: Boolean) {
