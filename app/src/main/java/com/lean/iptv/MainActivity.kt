@@ -258,7 +258,8 @@ fun App(activity: MainActivity) {
                                 seriesName = s.seriesName,
                                 episodeId = s.episodeId
                             )
-                        }
+                        },
+                        mediaId = s.mediaId
                     )
                 }
             }
