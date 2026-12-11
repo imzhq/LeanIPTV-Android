@@ -26,6 +26,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.OutlinedTextField
@@ -86,6 +88,19 @@ private val AccentTeal = Color(0xFF9EC8C6)
 private val AccentSand = Color(0xFFE5C59B)
 private val AccentSoftRed = Color(0xFFE88D8D)
 
+private data class LangOption(val code: String, val label: String)
+
+private val movieLanguages = listOf(
+    LangOption("ALL", "All Languages"),
+    LangOption("EN", "English (EN)"),
+    LangOption("AR", "Arabic (AR)"),
+    LangOption("FR", "French (FR)"),
+    LangOption("ES", "Spanish (ES)"),
+    LangOption("DE", "German (DE)"),
+    LangOption("TR", "Turkish (TR)"),
+    LangOption("HI", "Hindi (HI)")
+)
+
 fun isUhd(key: String): Boolean =
     key.contains("4k") || key.contains("uhd") || key.contains("2160")
 
@@ -129,6 +144,42 @@ private fun safeItemName(item: Item): String {
         n?.takeIf { it.isNotBlank() } ?: k.orEmpty().ifBlank { "Untitled" }
     } catch (_: Throwable) {
         "Untitled"
+    }
+}
+
+private fun matchesMovieLanguage(text: String, langCode: String): Boolean {
+    if (langCode == "ALL") return true
+    val prefixMatch = Regex("""^\s*\[?\s*([a-z]{2,3})\s*\]?\s*[:|\-–—/]\s*""").find(text)
+    val tagMatch = Regex("""[\[(]([a-z]{2,3})[\])]""").find(text)
+    val detectedPrefix = prefixMatch?.groupValues?.getOrNull(1) ?: tagMatch?.groupValues?.getOrNull(1)
+
+    return when (langCode) {
+        "EN" -> {
+            if (text.contains("english") || detectedPrefix in setOf("en", "eng", "uk", "us")) {
+                true
+            } else {
+                // Exclude titles explicitly tagged with another language prefix/tag
+                val foreignTags = setOf(
+                    "ar", "ara", "fr", "fra", "fre", "es", "spa", "de", "ger", "deu",
+                    "tr", "tur", "hi", "hin", "ur", "urd", "it", "ita", "pt", "por",
+                    "ru", "rus", "nl", "nld", "sv", "swe", "pl", "pol", "ro", "ron"
+                )
+                detectedPrefix !in foreignTags &&
+                    !text.contains("arabic") &&
+                    !text.contains("french") &&
+                    !text.contains("spanish") &&
+                    !text.contains("german") &&
+                    !text.contains("turkish") &&
+                    !text.contains("hindi")
+            }
+        }
+        "AR" -> detectedPrefix in setOf("ar", "ara") || text.contains("arabic")
+        "FR" -> detectedPrefix in setOf("fr", "fra", "fre") || text.contains("french")
+        "ES" -> detectedPrefix in setOf("es", "spa") || text.contains("spanish")
+        "DE" -> detectedPrefix in setOf("de", "ger", "deu") || text.contains("german")
+        "TR" -> detectedPrefix in setOf("tr", "tur") || text.contains("turkish")
+        "HI" -> detectedPrefix in setOf("hi", "hin") || text.contains("hindi")
+        else -> true
     }
 }
 
@@ -319,11 +370,16 @@ fun HomeScreen(
     val rawQuery = state.query.trim()
     var debouncedQuery by remember(kind) { mutableStateOf(rawQuery) }
     var retryTick by remember(kind) { mutableIntStateOf(0) }
+    var langMenuExpanded by remember { mutableStateOf(false) }
+
+    val activeLang = movieLanguages.firstOrNull { it.code == state.movieLanguage } ?: movieLanguages.first()
 
     LaunchedEffect(kind, retryTick) {
         try {
             state.loadCategories(kind)
-            state.loadLibrary(kind)
+            if (state.library[kind].isNullOrEmpty()) {
+                state.loadLibrary(kind)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
@@ -355,7 +411,7 @@ fun HomeScreen(
     val words = remember(debouncedQuery) {
         debouncedQuery.lowercase().split(" ").filter { it.isNotEmpty() }
     }
-    val found = remember(lib, debouncedQuery, state.dataSaver, kind) {
+    val found = remember(lib, debouncedQuery, state.dataSaver, kind, state.movieLanguage) {
         if (debouncedQuery.isEmpty() || lib.isNullOrEmpty()) {
             emptyList()
         } else {
@@ -365,6 +421,7 @@ fun HomeScreen(
                 for (item in snapshot) {
                     val searchText = safeItemSearchText(item)
                     if (kind != Kind.LIVE && state.dataSaver && isUhd(searchText)) continue
+                    if (kind == Kind.MOVIES && !matchesMovieLanguage(searchText, state.movieLanguage)) continue
                     var matchesAll = true
                     for (w in words) {
                         if (!searchText.contains(w)) {
@@ -525,6 +582,51 @@ fun HomeScreen(
                 }
             }
         } else {
+            if (kind == Kind.MOVIES) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(CardSurface)
+                        .border(1.dp, BorderSoft, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Movie language",
+                        color = TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box {
+                        TextButton(onClick = { langMenuExpanded = true }) {
+                            Text(
+                                "${activeLang.label} ▾",
+                                color = AccentSand,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = langMenuExpanded,
+                            onDismissRequest = { langMenuExpanded = false }
+                        ) {
+                            for (opt in movieLanguages) {
+                                DropdownMenuItem(
+                                    text = { Text(opt.label) },
+                                    onClick = {
+                                        state.setMovieLanguage(opt.code)
+                                        langMenuExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -593,9 +695,10 @@ fun HomeScreen(
                     }
                 }
             } else {
+                val langTag = if (kind == Kind.MOVIES && state.movieLanguage != "ALL") " · ${state.movieLanguage}" else ""
                 SectionLabel(
-                    if (found.size >= 300) "Showing First 300 Matches"
-                    else "${found.size} Results (${lib.size} indexed)"
+                    if (found.size >= 300) "Showing First 300 Matches$langTag"
+                    else "${found.size} Results$langTag"
                 )
             }
             LazyColumn(
@@ -607,7 +710,7 @@ fun HomeScreen(
             ) {
                 itemsIndexed(
                     items = found,
-                    key = { index, _ -> "search_${kind.name}_${debouncedQuery}_$index" }
+                    key = { index, _ -> "search_${kind.name}_${state.movieLanguage}_${debouncedQuery}_$index" }
                 ) { _, item ->
                     ListRow(safeItemName(item)) { onItem(item) }
                 }
