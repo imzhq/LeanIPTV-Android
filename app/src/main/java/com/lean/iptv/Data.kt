@@ -1,6 +1,9 @@
 package com.lean.iptv
 
+import android.content.Context
 import android.content.SharedPreferences
+import android.util.JsonReader
+import android.util.JsonToken
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -12,7 +15,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.BufferedWriter
+import java.io.File
+import java.io.FileReader
+import java.io.FileWriter
 import java.io.IOException
+import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -62,6 +71,51 @@ private fun JSONObject.str(key: String): String? {
     return if (v.isNullOrEmpty()) null else v
 }
 
+private fun JsonReader.nextScalar(): String? {
+    return when (peek()) {
+        JsonToken.NULL -> {
+            nextNull()
+            null
+        }
+        JsonToken.STRING, JsonToken.NUMBER -> nextString().takeIf { it.isNotEmpty() }
+        JsonToken.BOOLEAN -> nextBoolean().toString()
+        else -> {
+            skipValue()
+            null
+        }
+    }
+}
+
+internal fun isUhdText(lowerText: String): Boolean =
+    lowerText.contains("4k") || lowerText.contains("uhd") || lowerText.contains("2160")
+
+internal fun matchesMovieLang(lowerTitle: String, langCode: String): Boolean {
+    if (langCode == "ALL") return true
+    val t = lowerTitle.trim()
+    return when (langCode) {
+        "EN" -> {
+            val foreign =
+                t.startsWith("ar ") || t.startsWith("ar|") || t.startsWith("ar-") || t.startsWith("[ar]") ||
+                    t.startsWith("fr ") || t.startsWith("fr|") || t.startsWith("fr-") || t.startsWith("[fr]") ||
+                    t.startsWith("es ") || t.startsWith("es|") || t.startsWith("es-") || t.startsWith("[es]") ||
+                    t.startsWith("de ") || t.startsWith("de|") || t.startsWith("de-") || t.startsWith("[de]") ||
+                    t.startsWith("tr ") || t.startsWith("tr|") || t.startsWith("tr-") || t.startsWith("[tr]") ||
+                    t.startsWith("hi ") || t.startsWith("hi|") || t.startsWith("hi-") || t.startsWith("[hi]") ||
+                    t.startsWith("ur ") || t.startsWith("ur|") || t.startsWith("ur-") || t.startsWith("[ur]") ||
+                    t.contains("arabic") || t.contains("french") || t.contains("spanish") ||
+                    t.contains("german") || t.contains("turkish") || t.contains("hindi")
+            !foreign
+        }
+        "AR" -> t.startsWith("ar ") || t.startsWith("ar|") || t.startsWith("ar-") || t.startsWith("[ar]") || t.contains("arabic")
+        "FR" -> t.startsWith("fr ") || t.startsWith("fr|") || t.startsWith("fr-") || t.startsWith("[fr]") || t.contains("french")
+        "ES" -> t.startsWith("es ") || t.startsWith("es|") || t.startsWith("es-") || t.startsWith("[es]") || t.contains("spanish")
+        "DE" -> t.startsWith("de ") || t.startsWith("de|") || t.startsWith("de-") || t.startsWith("[de]") || t.contains("german")
+        "TR" -> t.startsWith("tr ") || t.startsWith("tr|") || t.startsWith("tr-") || t.startsWith("[tr]") || t.contains("turkish")
+        "HI" -> t.startsWith("hi ") || t.startsWith("hi|") || t.startsWith("hi-") || t.startsWith("[hi]") || t.contains("hindi")
+        else -> true
+    }
+}
+
 class Api(host: String, username: String, password: String) {
     private val base: String
     private val u = username.trim()
@@ -101,19 +155,73 @@ class Api(host: String, username: String, password: String) {
     }
 
     suspend fun items(kind: Kind, categoryId: String?): List<Item> {
+        val out = ArrayList<Item>()
+        streamItems(
+            kind = kind,
+            categoryId = categoryId,
+            skipUhd = false,
+            movieLang = "ALL"
+        ) { out.add(it) }
+        return out
+    }
+
+    suspend fun streamItems(
+        kind: Kind,
+        categoryId: String?,
+        skipUhd: Boolean,
+        movieLang: String,
+        onItem: (Item) -> Unit
+    ): Int = withContext(Dispatchers.IO) {
         val extra = if (categoryId != null) listOf("category_id" to categoryId) else emptyList()
-        val text = withContext(Dispatchers.IO) { httpGet(apiUrl(kind.itemAction, extra), 90000) }
-        return withContext(Dispatchers.Default) {
-            val arr = JSONArray(text)
-            val out = ArrayList<Item>(arr.length())
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val id = o.str("stream_id") ?: o.str("series_id") ?: continue
-                val name = o.str("name") ?: "Unknown"
-                out.add(Item(id, name, o.str("container_extension") ?: "mp4", name.lowercase()))
+        val conn = URL(apiUrl(kind.itemAction, extra)).openConnection() as HttpURLConnection
+        var count = 0
+        try {
+            conn.connectTimeout = 20_000
+            conn.readTimeout = 60_000
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0")
+            val code = conn.responseCode
+            if (code != 200) throw IOException("HTTP $code")
+
+            JsonReader(InputStreamReader(conn.inputStream.buffered(16_384), Charsets.UTF_8)).use { reader ->
+                reader.isLenient = true
+                if (reader.peek() != JsonToken.BEGIN_ARRAY) return@withContext 0
+                reader.beginArray()
+                while (reader.hasNext()) {
+                    if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                        reader.skipValue()
+                        continue
+                    }
+                    reader.beginObject()
+                    var id: String? = null
+                    var name: String? = null
+                    var ext: String? = null
+                    while (reader.hasNext()) {
+                        when (reader.nextName()) {
+                            "stream_id", "series_id" -> {
+                                val v = reader.nextScalar()
+                                if (id == null && v != null) id = v
+                            }
+                            "name" -> name = reader.nextScalar()
+                            "container_extension" -> ext = reader.nextScalar()
+                            else -> reader.skipValue()
+                        }
+                    }
+                    reader.endObject()
+                    if (id != null) {
+                        val safeName = (name ?: "Unknown").replace('\n', ' ').replace('\r', ' ')
+                        val lower = safeName.lowercase()
+                        if (kind != Kind.LIVE && skipUhd && isUhdText(lower)) continue
+                        if (kind == Kind.MOVIES && !matchesMovieLang(lower, movieLang)) continue
+                        onItem(Item(id, safeName, ext ?: "mp4", lower))
+                        count++
+                    }
+                }
+                reader.endArray()
             }
-            out
+        } finally {
+            conn.disconnect()
         }
+        count
     }
 
     suspend fun episodes(seriesId: String): List<Episode> {
@@ -165,7 +273,12 @@ class Api(host: String, username: String, password: String) {
     fun episodeUrl(ep: Episode) = "$base/series/$u/$p/${ep.id}.${ep.ext}"
 }
 
-class AppState(private val prefs: SharedPreferences) {
+class AppState(
+    private val prefs: SharedPreferences,
+    private val cacheDir: File? = null
+) {
+    constructor(prefs: SharedPreferences, context: Context) : this(prefs, context.cacheDir)
+
     var host by mutableStateOf(prefs.getString("host", "") ?: "")
     var backupHost by mutableStateOf(prefs.getString("backup_host", "") ?: "")
     var username by mutableStateOf(prefs.getString("user", "") ?: "")
@@ -192,11 +305,94 @@ class AppState(private val prefs: SharedPreferences) {
     val continueWatching = mutableStateListOf<ContinueEntry>()
     val lastEpisodeBySeries = mutableStateMapOf<String, String>()
 
+    private var loadedSearchSignature by mutableStateOf("")
+
     var api: Api? = null
 
     init {
         loadContinueWatching()
         loadLastEpisodes()
+    }
+
+    private fun currentSearchSignature(k: Kind): String {
+        val lang = if (k == Kind.MOVIES) movieLanguage else "NA"
+        val saver = if (k != Kind.LIVE && dataSaver) "1" else "0"
+        return "${host.trim()}|${username.trim()}|${k.name}|$lang|$saver"
+    }
+
+    private fun cacheFileFor(k: Kind): File? {
+        val dir = cacheDir ?: return null
+        val sub = File(dir, "search_cache").apply { if (!exists()) mkdirs() }
+        val lang = if (k == Kind.MOVIES) movieLanguage else "NA"
+        val saver = if (k != Kind.LIVE && dataSaver) "1" else "0"
+        val rawTag = "${host.trim()}_${username.trim()}_${k.name}_${lang}_$saver"
+        val safeTag = rawTag.replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
+        return File(sub, "$safeTag.idx")
+    }
+
+    private suspend fun readDiskCache(k: Kind): List<Item>? = withContext(Dispatchers.IO) {
+        val f = cacheFileFor(k) ?: return@withContext null
+        if (!f.exists() || f.length() == 0L) return@withContext null
+        try {
+            val out = ArrayList<Item>()
+            BufferedReader(FileReader(f), 16_384).use { br ->
+                while (true) {
+                    val line = br.readLine() ?: break
+                    val p1 = line.indexOf('\t')
+                    if (p1 <= 0) continue
+                    val p2 = line.indexOf('\t', p1 + 1)
+                    if (p2 <= p1) continue
+                    val id = line.substring(0, p1)
+                    val ext = line.substring(p1 + 1, p2)
+                    val name = line.substring(p2 + 1)
+                    if (name.isNotEmpty()) {
+                        out.add(Item(id, name, ext, name.lowercase()))
+                    }
+                }
+            }
+            if (out.isEmpty()) null else out
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private suspend fun writeDiskCache(k: Kind, list: List<Item>) = withContext(Dispatchers.IO) {
+        val f = cacheFileFor(k) ?: return@withContext
+        try {
+            BufferedWriter(FileWriter(f, false), 16_384).use { bw ->
+                for (item in list) {
+                    bw.write(item.id)
+                    bw.write('\t')
+                    bw.write(item.ext)
+                    bw.write('\t')
+                    bw.write(item.name)
+                    bw.newLine()
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun clearSearchCache(k: Kind? = null) {
+        if (k != null) {
+            library.remove(k)
+            if (loadedSearchSignature.contains("|${k.name}|")) {
+                loadedSearchSignature = ""
+            }
+            try {
+                cacheFileFor(k)?.delete()
+            } catch (_: Throwable) {
+            }
+        } else {
+            library.clear()
+            loadedSearchSignature = ""
+            cacheDir?.let { dir ->
+                try {
+                    File(dir, "search_cache").deleteRecursively()
+                } catch (_: Throwable) {
+                }
+            }
+        }
     }
 
     private fun loadLastEpisodes() {
@@ -352,6 +548,7 @@ class AppState(private val prefs: SharedPreferences) {
         categories.clear()
         library.clear()
         episodeCache.clear()
+        loadedSearchSignature = ""
         items = emptyList()
         itemsKey = ""
         error = null
@@ -420,33 +617,72 @@ class AppState(private val prefs: SharedPreferences) {
         }
     }
 
-    suspend fun loadLibrary(k: Kind) {
+    suspend fun loadLibrary(k: Kind, forceRefresh: Boolean = false) {
         val a = api ?: return
-        if (!library[k].isNullOrEmpty() || libraryLoading[k] == true) return
+        val sig = currentSearchSignature(k)
+        if (!forceRefresh && !library[k].isNullOrEmpty() && loadedSearchSignature == sig) {
+            return
+        }
+        if (libraryLoading[k] == true) return
         libraryLoading[k] = true
         libraryError = null
         try {
-            val fullList = a.items(k, null)
-            if (fullList.isNotEmpty()) {
-                library[k] = fullList
+            if (!forceRefresh) {
+                val cached = readDiskCache(k)
+                if (!cached.isNullOrEmpty()) {
+                    library[k] = cached
+                    loadedSearchSignature = sig
+                    return
+                }
+            }
+
+            val skipUhd = k != Kind.LIVE && dataSaver
+            val lang = if (k == Kind.MOVIES) movieLanguage else "ALL"
+            val collected = LinkedHashMap<String, Item>()
+
+            val streamCount = a.streamItems(
+                kind = k,
+                categoryId = null,
+                skipUhd = skipUhd,
+                movieLang = lang
+            ) { item ->
+                collected[item.id] = item
+            }
+
+            if (streamCount > 0 && collected.isNotEmpty()) {
+                val list = collected.values.toList()
+                library[k] = list
+                loadedSearchSignature = sig
+                writeDiskCache(k, list)
                 return
             }
+
             val cats = categories[k] ?: a.categories(k).also { categories[k] = it }
             if (cats.isNotEmpty()) {
-                val merged = LinkedHashMap<String, Item>()
                 for (c in cats) {
                     try {
-                        for (item in a.items(k, c.id)) {
-                            merged[item.id] = item
+                        a.streamItems(
+                            kind = k,
+                            categoryId = c.id,
+                            skipUhd = skipUhd,
+                            movieLang = lang
+                        ) { item ->
+                            collected[item.id] = item
                         }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Throwable) {
                     }
                 }
-                if (merged.isNotEmpty()) {
-                    library[k] = merged.values.toList()
-                }
+            }
+
+            if (collected.isNotEmpty()) {
+                val list = collected.values.toList()
+                library[k] = list
+                loadedSearchSignature = sig
+                writeDiskCache(k, list)
+            } else {
+                libraryError = "No matching ${k.label.lowercase()} found."
             }
         } catch (e: CancellationException) {
             throw e
@@ -460,11 +696,14 @@ class AppState(private val prefs: SharedPreferences) {
     fun selectMovieLanguage(langCode: String) {
         movieLanguage = langCode
         prefs.edit().putString("movie_lang_v1", langCode).apply()
+        library.remove(Kind.MOVIES)
     }
 
     fun setSaver(v: Boolean) {
         dataSaver = v
         prefs.edit().putBoolean("data_saver", v).apply()
+        library.remove(Kind.MOVIES)
+        library.remove(Kind.SERIES)
     }
 
     fun setLiveBuffer(ms: Int) {
@@ -477,6 +716,7 @@ class AppState(private val prefs: SharedPreferences) {
         categories.clear()
         library.clear()
         episodeCache.clear()
+        loadedSearchSignature = ""
         items = emptyList()
         itemsKey = ""
         query = ""
