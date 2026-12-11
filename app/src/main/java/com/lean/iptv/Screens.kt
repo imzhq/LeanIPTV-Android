@@ -100,8 +100,7 @@ private val movieLanguages = listOf(
     LangOption("HI", "HI / Hindi")
 )
 
-fun isUhd(key: String): Boolean =
-    key.contains("4k") || key.contains("uhd") || key.contains("2160")
+fun isUhd(key: String): Boolean = isUhdText(key)
 
 private fun formatMin(ms: Long): String {
     val totalMin = (ms / 60_000L).coerceAtLeast(0L)
@@ -124,33 +123,6 @@ private fun parseSeasonNum(rawSeason: Any?): Int {
     }
     val digits = Regex("""\d+""").find(trimmed)?.value?.toIntOrNull()
     return digits ?: 1
-}
-
-private fun matchesMovieLanguage(lowerTitle: String, langCode: String): Boolean {
-    if (langCode == "ALL") return true
-    val t = lowerTitle.trim()
-    return when (langCode) {
-        "EN" -> {
-            val hasExplicitForeign =
-                t.startsWith("ar ") || t.startsWith("ar|") || t.startsWith("ar-") || t.startsWith("[ar]") ||
-                    t.startsWith("fr ") || t.startsWith("fr|") || t.startsWith("fr-") || t.startsWith("[fr]") ||
-                    t.startsWith("es ") || t.startsWith("es|") || t.startsWith("es-") || t.startsWith("[es]") ||
-                    t.startsWith("de ") || t.startsWith("de|") || t.startsWith("de-") || t.startsWith("[de]") ||
-                    t.startsWith("tr ") || t.startsWith("tr|") || t.startsWith("tr-") || t.startsWith("[tr]") ||
-                    t.startsWith("hi ") || t.startsWith("hi|") || t.startsWith("hi-") || t.startsWith("[hi]") ||
-                    t.startsWith("ur ") || t.startsWith("ur|") || t.startsWith("ur-") || t.startsWith("[ur]") ||
-                    t.contains("arabic") || t.contains("french") || t.contains("spanish") ||
-                    t.contains("german") || t.contains("turkish") || t.contains("hindi")
-            !hasExplicitForeign
-        }
-        "AR" -> t.startsWith("ar ") || t.startsWith("ar|") || t.startsWith("ar-") || t.startsWith("[ar]") || t.contains("arabic")
-        "FR" -> t.startsWith("fr ") || t.startsWith("fr|") || t.startsWith("fr-") || t.startsWith("[fr]") || t.contains("french")
-        "ES" -> t.startsWith("es ") || t.startsWith("es|") || t.startsWith("es-") || t.startsWith("[es]") || t.contains("spanish")
-        "DE" -> t.startsWith("de ") || t.startsWith("de|") || t.startsWith("de-") || t.startsWith("[de]") || t.contains("german")
-        "TR" -> t.startsWith("tr ") || t.startsWith("tr|") || t.startsWith("tr-") || t.startsWith("[tr]") || t.contains("turkish")
-        "HI" -> t.startsWith("hi ") || t.startsWith("hi|") || t.startsWith("hi-") || t.startsWith("[hi]") || t.contains("hindi")
-        else -> true
-    }
 }
 
 @Composable
@@ -340,12 +312,9 @@ fun HomeScreen(
 
     val activeLang = movieLanguages.firstOrNull { it.code == state.movieLanguage } ?: movieLanguages.first()
 
-    LaunchedEffect(kind, retryTick) {
+    LaunchedEffect(kind) {
         try {
             state.loadCategories(kind)
-            if (state.library[kind].isNullOrEmpty()) {
-                state.loadLibrary(kind)
-            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
@@ -363,10 +332,10 @@ fun HomeScreen(
 
     val lib = state.library[kind]
 
-    LaunchedEffect(debouncedQuery, kind, lib?.size) {
+    LaunchedEffect(debouncedQuery, kind, state.movieLanguage, state.dataSaver, retryTick, lib?.size) {
         if (debouncedQuery.isNotEmpty() && lib.isNullOrEmpty() && state.libraryLoading[kind] != true) {
             try {
-                state.loadLibrary(kind)
+                state.loadLibrary(kind, forceRefresh = retryTick > 0)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
@@ -385,8 +354,8 @@ fun HomeScreen(
             val result = ArrayList<Item>(minOf(snapshot.size, 300))
             for (item in snapshot) {
                 val k = item.key
-                if (kind != Kind.LIVE && state.dataSaver && isUhd(k)) continue
-                if (kind == Kind.MOVIES && !matchesMovieLanguage(k, state.movieLanguage)) continue
+                if (kind != Kind.LIVE && state.dataSaver && isUhdText(k)) continue
+                if (kind == Kind.MOVIES && !matchesMovieLang(k, state.movieLanguage)) continue
                 var matchesAll = true
                 for (w in words) {
                     if (!k.contains(w)) {
@@ -618,7 +587,21 @@ fun HomeScreen(
 
         if (rawQuery.isEmpty()) {
             state.error?.let { Text(it, color = AccentSoftRed, fontSize = 12.sp) }
-            SectionLabel("${kind.label} Categories (${cats.size})")
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SectionLabel("${kind.label} Categories (${cats.size})")
+                Spacer(Modifier.weight(1f))
+                TextButton(
+                    onClick = {
+                        state.clearSearchCache(kind)
+                        retryTick++
+                    }
+                ) {
+                    Text("Refresh index", color = AccentTeal, fontSize = 12.sp)
+                }
+            }
             LazyColumn(
                 Modifier
                     .weight(1f)
@@ -634,20 +617,33 @@ fun HomeScreen(
                     CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = AccentTeal)
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        "Loading ${kind.label.lowercase()} library...",
+                        "Indexing ${kind.label.lowercase()}...",
                         color = TextSecondary,
                         fontSize = 12.sp
                     )
                 }
             } else if (state.libraryError != null && lib.isNullOrEmpty()) {
-                Text(state.libraryError ?: "", color = AccentSoftRed, fontSize = 12.sp)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        state.libraryError ?: "",
+                        color = AccentSoftRed,
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { retryTick++ }) {
+                        Text("Retry", color = AccentTeal, fontSize = 12.sp)
+                    }
+                }
             } else if (lib.isNullOrEmpty()) {
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "No ${kind.label.lowercase()} items loaded in library (${kind.name})",
+                        "No ${kind.label.lowercase()} items found",
                         color = TextSecondary,
                         fontSize = 12.sp,
                         modifier = Modifier.weight(1f)
@@ -658,10 +654,24 @@ fun HomeScreen(
                 }
             } else {
                 val langTag = if (kind == Kind.MOVIES && state.movieLanguage != "ALL") " · ${state.movieLanguage}" else ""
-                SectionLabel(
-                    if (found.size >= 300) "Showing First 300 Matches$langTag"
-                    else "${found.size} Results$langTag"
-                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SectionLabel(
+                        if (found.size >= 300) "Showing First 300 Matches$langTag"
+                        else "${found.size} Results$langTag"
+                    )
+                    Spacer(Modifier.weight(1f))
+                    TextButton(
+                        onClick = {
+                            state.clearSearchCache(kind)
+                            retryTick++
+                        }
+                    ) {
+                        Text("Refresh", color = AccentTeal, fontSize = 12.sp)
+                    }
+                }
             }
             LazyColumn(
                 Modifier
@@ -688,7 +698,7 @@ fun ItemsScreen(state: AppState, kind: Kind, category: Category, onItem: (Item) 
     val q = state.itemsQuery.trim().lowercase()
     val shown = remember(state.items, q, state.dataSaver) {
         state.items.filter { item ->
-            (kind == Kind.LIVE || !state.dataSaver || !isUhd(item.key)) &&
+            (kind == Kind.LIVE || !state.dataSaver || !isUhdText(item.key)) &&
                 (q.isEmpty() || item.key.contains(q))
         }
     }
