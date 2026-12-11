@@ -9,6 +9,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -432,18 +434,7 @@ class AppState(private val prefs: SharedPreferences) {
             }
             val cats = categories[k] ?: a.categories(k).also { categories[k] = it }
             if (cats.isNotEmpty()) {
-                val merged = LinkedHashMap<String, Item>()
-                for (c in cats) {
-                    try {
-                        for (item in a.items(k, c.id)) {
-                            merged[item.id] = item
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                    }
-                }
-                library[k] = merged.values.toList()
+                library[k] = mergeItemsByCategories(a, k, cats)
             } else {
                 library[k] = emptyList()
             }
@@ -453,13 +444,7 @@ class AppState(private val prefs: SharedPreferences) {
             val cats = categories[k].orEmpty()
             if (cats.isNotEmpty()) {
                 try {
-                    val merged = LinkedHashMap<String, Item>()
-                    for (c in cats) {
-                        for (item in a.items(k, c.id)) {
-                            merged[item.id] = item
-                        }
-                    }
-                    library[k] = merged.values.toList()
+                    library[k] = mergeItemsByCategories(a, k, cats)
                     return
                 } catch (ce: CancellationException) {
                     throw ce
@@ -470,6 +455,37 @@ class AppState(private val prefs: SharedPreferences) {
         } finally {
             libraryLoading[k] = false
         }
+    }
+
+    private suspend fun mergeItemsByCategories(
+        a: Api,
+        k: Kind,
+        cats: List<Category>
+    ): List<Item> = withContext(Dispatchers.IO) {
+        val merged = LinkedHashMap<String, Item>()
+        val lock = Any()
+        val concurrency = 4
+        for (chunk in cats.chunked(concurrency)) {
+            val results = chunk.map { cat ->
+                async {
+                    try {
+                        a.items(k, cat.id)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                }
+            }.awaitAll()
+            synchronized(lock) {
+                for (list in results) {
+                    for (item in list) {
+                        merged[item.id] = item
+                    }
+                }
+            }
+        }
+        merged.values.toList()
     }
 
     fun setSaver(v: Boolean) {
