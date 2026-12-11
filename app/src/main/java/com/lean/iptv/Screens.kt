@@ -579,7 +579,7 @@ fun HomeScreen(
                                 DropdownMenuItem(
                                     text = { Text(opt.label) },
                                     onClick = {
-                                        state.setMovieLanguage(opt.code)
+                                        state.selectMovieLanguage(opt.code)
                                         langMenuExpanded = false
                                     }
                                 )
