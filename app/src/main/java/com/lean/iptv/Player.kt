@@ -64,19 +64,10 @@ object PlayerHolder {
     var player: PlayerControl? = null
 }
 
-// Tight live buffer steps (ms) for low-latency live TV
 private val liveSteps = listOf(250, 400, 600, 1000, 1500)
-
-// Seconds of movie/episode video kept downloaded ahead
-private const val VOD_CACHE_SEC = 30
-
-// Show Next Ep button when within the final 90 seconds of an episode
+private const val VOD_CACHE_SEC = 10
 private const val NEXT_EP_WINDOW_MS = 90_000L
-
-// Playback speed used by the Catch up button
 private const val CATCH_UP_RATE = 1.45f
-
-// The three stream formats we can toggle between
 private val formatNames = listOf(".ts", ".m3u8 (HLS)", "no extension")
 
 private fun liveVariant(url: String, mode: Int): String {
@@ -132,8 +123,6 @@ class VlcSession(context: Context) : PlayerControl {
         arrayListOf(
             "--http-reconnect",
             "--audio-language=eng,en,English",
-            "--clock-jitter=0",
-            "--clock-synchro=0",
             "--adaptive-maxwidth=1280",
             "--adaptive-maxheight=720"
         )
@@ -151,6 +140,9 @@ class VlcSession(context: Context) : PlayerControl {
 
     @Volatile
     var manualSubChosen = false
+
+    @Volatile
+    var englishAppliedOnce = false
 
     override fun pause() {
         userPaused = true
@@ -184,17 +176,14 @@ class VlcSession(context: Context) : PlayerControl {
         }
     }
 
-    /**
-     * Forces an English dub audio track whenever present in the stream,
-     * leaving subtitles untouched unless manually switched.
-     */
-    fun enforceEnglishDub(): String {
+    fun enforceEnglishDubOnce(): String {
         if (released) return ""
         return try {
             val audioTracks = mediaPlayer.audioTracks?.filter { it.id >= 0 } ?: emptyList()
             if (audioTracks.isEmpty()) return ""
 
-            if (!manualAudioChosen) {
+            if (!manualAudioChosen && !englishAppliedOnce) {
+                englishAppliedOnce = true
                 val engTrack = audioTracks.firstOrNull { isEnglishLabel(it.name) }
                 if (engTrack != null && mediaPlayer.audioTrack != engTrack.id) {
                     mediaPlayer.audioTrack = engTrack.id
@@ -212,6 +201,7 @@ class VlcSession(context: Context) : PlayerControl {
         userPaused = false
         manualAudioChosen = false
         manualSubChosen = false
+        englishAppliedOnce = false
         try {
             val isLocalFile = !live && !source.startsWith("http://") && !source.startsWith("https://")
             val media = if (isLocalFile) {
@@ -438,7 +428,7 @@ fun PlayerScreen(
                     errorStamp = 0L
                     status = ""
                     if (!live) {
-                        session.enforceEnglishDub()
+                        session.enforceEnglishDubOnce()
                         syncTrackLabels()
                     }
                     if (!live && pendingSeekMs > 2_000L) {
@@ -450,12 +440,6 @@ fun PlayerScreen(
                             }
                         } catch (_: Exception) {
                         }
-                    }
-                }
-                MediaPlayer.Event.ESAdded -> {
-                    if (!live && hasPlayed) {
-                        session.enforceEnglishDub()
-                        syncTrackLabels()
                     }
                 }
                 MediaPlayer.Event.Buffering -> {
@@ -576,10 +560,6 @@ fun PlayerScreen(
                 }
 
                 ticks++
-                if (!live && ticks <= 6 && hasPlayed) {
-                    session.enforceEnglishDub()
-                    syncTrackLabels()
-                }
                 if (!live && ticks % 10 == 0 && resumeMs > 1_000L) {
                     onProgress?.invoke(resumeMs, lengthMs)
                 }
@@ -944,5 +924,3 @@ fun PlayerScreen(
         }
     }
 }
-
-// END OF FILE
