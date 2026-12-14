@@ -10,7 +10,9 @@
     <application
         android:label="Lean IPTV"
         android:usesCleartextTraffic="true"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+        android:theme="@android:style/Theme.Material.NoActionBar"
+        android:icon="@drawable/lean_iptv_logo"
+        android:roundIcon="@drawable/lean_iptv_logo">
 
         <activity
             android:name=".MainActivity"
