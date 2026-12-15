@@ -1,5 +1,6 @@
 package com.lean.iptv
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -53,7 +54,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -166,6 +169,19 @@ private fun SectionLabel(text: String) {
 }
 
 @Composable
+private fun AppLogoBadge(modifier: Modifier = Modifier, sizeDp: Int = 38) {
+    Image(
+        painter = painterResource(R.drawable.lean_iptv_logo),
+        contentDescription = "Lean IPTV logo",
+        contentScale = ContentScale.Crop,
+        modifier = modifier
+            .size(sizeDp.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .border(1.dp, BorderSoft, RoundedCornerShape(12.dp))
+    )
+}
+
+@Composable
 fun ListRow(text: String, onClick: () -> Unit) {
     Row(
         Modifier
@@ -201,21 +217,27 @@ fun LoginScreen(state: AppState, onLogin: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Spacer(Modifier.height(12.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            SectionLabel("Personal Media Client")
-            Text(
-                "Lean IPTV",
-                color = TextPrimary,
-                fontSize = 32.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.5).sp
-            )
-            Text(
-                "Sign in with your Xtream credentials to browse live TV, films, and series.",
-                color = TextSecondary,
-                fontSize = 14.sp
-            )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            AppLogoBadge(sizeDp = 76)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                SectionLabel("Personal Media Client")
+                Text(
+                    "Lean IPTV",
+                    color = TextPrimary,
+                    fontSize = 30.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.5).sp
+                )
+            }
         }
+        Text(
+            "Sign in with your Xtream credentials to browse live TV, films, and series.",
+            color = TextSecondary,
+            fontSize = 14.sp
+        )
 
         Spacer(Modifier.height(4.dp))
 
@@ -307,14 +329,20 @@ fun HomeScreen(
     val cats = state.categories[kind] ?: emptyList()
     val rawQuery = state.query.trim()
     var debouncedQuery by remember(kind) { mutableStateOf(rawQuery) }
-    var retryTick by remember(kind) { mutableIntStateOf(0) }
+    var refreshTick by remember(kind) { mutableIntStateOf(0) }
+    var autoRetryDone by remember(kind, state.movieLanguage, state.dataSaver) { mutableStateOf(false) }
     var langMenuExpanded by remember { mutableStateOf(false) }
 
     val activeLang = movieLanguages.firstOrNull { it.code == state.movieLanguage } ?: movieLanguages.first()
+    val lib = state.library[kind]
 
-    LaunchedEffect(kind) {
+    // Start loading categories + search index right when switching tabs so it's ready faster
+    LaunchedEffect(kind, state.movieLanguage, state.dataSaver, refreshTick) {
         try {
             state.loadCategories(kind)
+            if (lib.isNullOrEmpty() || refreshTick > 0) {
+                state.loadLibrary(kind, forceRefresh = refreshTick > 0)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
@@ -325,17 +353,21 @@ fun HomeScreen(
         if (rawQuery.isEmpty()) {
             debouncedQuery = ""
         } else {
-            delay(180L)
+            delay(100L)
             debouncedQuery = rawQuery
         }
     }
 
-    val lib = state.library[kind]
-
-    LaunchedEffect(debouncedQuery, kind, state.movieLanguage, state.dataSaver, retryTick, lib?.size) {
-        if (debouncedQuery.isNotEmpty() && lib.isNullOrEmpty() && state.libraryLoading[kind] != true) {
+    // Automatic single retry if user searches while list is empty and not currently loading
+    LaunchedEffect(debouncedQuery, kind, lib?.size, state.libraryLoading[kind]) {
+        if (debouncedQuery.isNotEmpty() &&
+            lib.isNullOrEmpty() &&
+            state.libraryLoading[kind] != true &&
+            !autoRetryDone
+        ) {
+            autoRetryDone = true
             try {
-                state.loadLibrary(kind, forceRefresh = retryTick > 0)
+                state.loadLibrary(kind, forceRefresh = false)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
@@ -383,12 +415,14 @@ fun HomeScreen(
             Modifier
                 .fillMaxWidth()
                 .padding(top = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            AppLogoBadge(sizeDp = 38)
             Text(
                 "Lean IPTV",
                 color = TextPrimary,
-                fontSize = 28.sp,
+                fontSize = 26.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = (-0.4).sp,
                 modifier = Modifier.weight(1f)
@@ -595,11 +629,12 @@ fun HomeScreen(
                 Spacer(Modifier.weight(1f))
                 TextButton(
                     onClick = {
+                        autoRetryDone = false
                         state.clearSearchCache(kind)
-                        retryTick++
+                        refreshTick++
                     }
                 ) {
-                    Text("Refresh index", color = AccentTeal, fontSize = 12.sp)
+                    Text("Refresh", color = AccentTeal, fontSize = 12.sp)
                 }
             }
             LazyColumn(
@@ -633,7 +668,12 @@ fun HomeScreen(
                         fontSize = 12.sp,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(onClick = { retryTick++ }) {
+                    TextButton(
+                        onClick = {
+                            autoRetryDone = false
+                            refreshTick++
+                        }
+                    ) {
                         Text("Retry", color = AccentTeal, fontSize = 12.sp)
                     }
                 }
@@ -643,30 +683,37 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "No ${kind.label.lowercase()} items found",
+                        "Preparing ${kind.label.lowercase()} search...",
                         color = TextSecondary,
                         fontSize = 12.sp,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(onClick = { retryTick++ }) {
+                    TextButton(
+                        onClick = {
+                            autoRetryDone = false
+                            refreshTick++
+                        }
+                    ) {
                         Text("Retry", color = AccentTeal, fontSize = 12.sp)
                     }
                 }
             } else {
                 val langTag = if (kind == Kind.MOVIES && state.movieLanguage != "ALL") " · ${state.movieLanguage}" else ""
+                val indexingTag = if (state.libraryLoading[kind] == true) " (updating...)" else ""
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     SectionLabel(
-                        if (found.size >= 300) "Showing First 300 Matches$langTag"
-                        else "${found.size} Results$langTag"
+                        if (found.size >= 300) "Showing First 300 Matches$langTag$indexingTag"
+                        else "${found.size} Results$langTag$indexingTag"
                     )
                     Spacer(Modifier.weight(1f))
                     TextButton(
                         onClick = {
+                            autoRetryDone = false
                             state.clearSearchCache(kind)
-                            retryTick++
+                            refreshTick++
                         }
                     ) {
                         Text("Refresh", color = AccentTeal, fontSize = 12.sp)
@@ -682,7 +729,7 @@ fun HomeScreen(
             ) {
                 itemsIndexed(
                     items = found,
-                    key = { index, _ -> "search_${kind.name}_${state.movieLanguage}_${debouncedQuery}_$index" }
+                    key = { index, item -> "search_${kind.name}_${state.movieLanguage}_${debouncedQuery}_${item.id}_$index" }
                 ) { _, item ->
                     ListRow(item.name) { onItem(item) }
                 }
