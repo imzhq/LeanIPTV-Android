@@ -36,7 +36,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
 
     var inPip by mutableStateOf(false)
-    var pipTick by mutableStateOf(0)
+    var pipTick by mutableIntStateOf(0)
 
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -73,7 +73,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (PlayerHolder.player != null) enterPip()
+        if (PlayerHolder.player != null) {
+            enterPip()
+        }
     }
 
     override fun onPictureInPictureModeChanged(
