@@ -57,6 +57,7 @@ import java.io.File
 
 interface PlayerControl {
     fun pause()
+    fun stopStream()
 }
 
 object PlayerHolder {
@@ -133,6 +134,9 @@ class VlcSession(context: Context) : PlayerControl {
     var userPaused = false
 
     @Volatile
+    var stoppedByLock = false
+
+    @Volatile
     var released = false
 
     @Volatile
@@ -153,11 +157,20 @@ class VlcSession(context: Context) : PlayerControl {
         }
     }
 
+    override fun stopStream() {
+        stoppedByLock = true
+        if (released) return
+        try {
+            mediaPlayer.stop()
+        } catch (_: Exception) {
+        }
+    }
+
     fun attachIfNeeded(layout: VLCVideoLayout, viewState: ViewState, forceReattach: Boolean = false) {
         if (released) return
         if (!forceReattach && viewState.attached && viewState.attachedLayout === layout) return
         try {
-            if (viewState.attached && (forceReattach || viewState.attachedLayout !== layout)) {
+            if (viewState.attached) {
                 try {
                     mediaPlayer.detachViews()
                 } catch (_: Exception) {
@@ -165,13 +178,11 @@ class VlcSession(context: Context) : PlayerControl {
                 viewState.attached = false
                 viewState.attachedLayout = null
             }
-            if (!viewState.attached) {
-                mediaPlayer.attachViews(layout, null, false, false)
-                viewState.attached = true
-                viewState.attachedLayout = layout
-            }
+            mediaPlayer.attachViews(layout, null, false, false)
             mediaPlayer.setAspectRatio(null)
             mediaPlayer.setScale(0f)
+            viewState.attached = true
+            viewState.attachedLayout = layout
         } catch (_: Exception) {
             viewState.attached = false
             viewState.attachedLayout = null
@@ -201,6 +212,7 @@ class VlcSession(context: Context) : PlayerControl {
     fun start(source: String, live: Boolean, bufferMs: Int, startSec: Int) {
         if (released) return
         userPaused = false
+        stoppedByLock = false
         manualAudioChosen = false
         manualSubChosen = false
         englishAppliedOnce = false
@@ -280,6 +292,7 @@ fun PlayerScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val prefs = remember { context.getSharedPreferences("lean", Context.MODE_PRIVATE) }
+    val powerManager = remember { context.getSystemService(Context.POWER_SERVICE) as PowerManager }
     val downloadKey = remember(mediaId, url) { mediaId.ifBlank { url } }
     val session = remember(url, downloadKey) { VlcSession(context) }
     val viewState = remember(url, downloadKey) { ViewState() }
@@ -309,6 +322,27 @@ fun PlayerScreen(
     var progress by remember(url) { mutableFloatStateOf(0f) }
     var scrubbing by remember(url) { mutableStateOf(false) }
 
+    fun stopPlaybackService() {
+        try {
+            context.stopService(Intent(context, PlaybackService::class.java))
+        } catch (_: Exception) {
+        }
+    }
+
+    fun startPlaybackServiceIfPip() {
+        if (!inPip) {
+            stopPlaybackService()
+            return
+        }
+        try {
+            context.startForegroundService(
+                Intent(context, PlaybackService::class.java)
+                    .putExtra(PlaybackService.EXTRA_TITLE, title)
+            )
+        } catch (_: Exception) {
+        }
+    }
+
     fun syncTrackLabels() {
         if (session.released) return
         try {
@@ -323,11 +357,12 @@ fun PlayerScreen(
         }
     }
 
-    fun instantWakeRestore() {
-        if (session.released) return
+    fun restoreVideoImage(forceReattach: Boolean) {
+        if (session.released || session.stoppedByLock) return
         viewState.layout?.let { layout ->
-            session.attachIfNeeded(layout, viewState, forceReattach = false)
+            session.attachIfNeeded(layout, viewState, forceReattach = forceReattach)
             layout.requestLayout()
+            layout.invalidate()
         }
         try {
             session.mediaPlayer.setAspectRatio(null)
@@ -362,7 +397,7 @@ fun PlayerScreen(
         setSystemBarsVisible(next)
     }
 
-    DisposableEffect(lifecycleOwner, session, url) {
+    DisposableEffect(lifecycleOwner, session, url, inPip) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> {
@@ -379,9 +414,26 @@ fun PlayerScreen(
                         } catch (_: Exception) {
                         }
                     }
+                    // If screen is locked while NOT in PiP, end the stream cleanly
+                    if (!powerManager.isInteractive && !inPip) {
+                        session.stopStream()
+                        stopPlaybackService()
+                    }
                 }
                 Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> {
-                    instantWakeRestore()
+                    if (inPip) {
+                        startPlaybackServiceIfPip()
+                    } else {
+                        stopPlaybackService()
+                    }
+                    if (session.stoppedByLock && powerManager.isInteractive) {
+                        if (!live) {
+                            pendingSeekMs = resumeMs
+                        }
+                        restartKey++
+                    } else {
+                        restoreVideoImage(forceReattach = true)
+                    }
                 }
                 else -> {}
             }
@@ -401,6 +453,7 @@ fun PlayerScreen(
 
     DisposableEffect(session, url) {
         onDispose {
+            stopPlaybackService()
             if (!live && !session.released) {
                 try {
                     val mpTime = session.mediaPlayer.time
@@ -455,11 +508,13 @@ fun PlayerScreen(
                     }
                 }
                 MediaPlayer.Event.EncounteredError -> {
-                    status = "Playback error"
-                    errorStamp = SystemClock.elapsedRealtime()
+                    if (!session.stoppedByLock) {
+                        status = "Playback error"
+                        errorStamp = SystemClock.elapsedRealtime()
+                    }
                 }
                 MediaPlayer.Event.EndReached -> {
-                    if (live) {
+                    if (live && !session.stoppedByLock) {
                         status = "Stream ended"
                         errorStamp = SystemClock.elapsedRealtime()
                     }
@@ -473,9 +528,14 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(pipTick, inPip) {
-        if (!session.released) {
-            instantWakeRestore()
+    LaunchedEffect(inPip, pipTick) {
+        if (session.released) return@LaunchedEffect
+        if (inPip) {
+            startPlaybackServiceIfPip()
+            restoreVideoImage(forceReattach = true)
+        } else {
+            stopPlaybackService()
+            restoreVideoImage(forceReattach = false)
         }
     }
 
@@ -507,10 +567,11 @@ fun PlayerScreen(
             OfflineDownloads.playableSource(context, downloadKey, url)
         }
         session.start(playSource, live, bufferMs, startSec)
+        restoreVideoImage(forceReattach = true)
     }
 
     LaunchedEffect(errorStamp) {
-        if (errorStamp != 0L) {
+        if (errorStamp != 0L && !session.stoppedByLock) {
             if (errorCount < 5) {
                 delay(1500)
                 errorCount++
@@ -540,6 +601,10 @@ fun PlayerScreen(
             delay(400)
             if (session.released) break
             try {
+                if (session.stoppedByLock) {
+                    playing = false
+                    continue
+                }
                 val mp = session.mediaPlayer
                 val now = SystemClock.elapsedRealtime()
                 val t = mp.time
@@ -584,22 +649,6 @@ fun PlayerScreen(
             delay(6000)
             showControls = false
             setSystemBarsVisible(false)
-        }
-    }
-
-    DisposableEffect(Unit) {
-        try {
-            context.startForegroundService(
-                Intent(context, PlaybackService::class.java)
-                    .putExtra(PlaybackService.EXTRA_TITLE, title)
-            )
-        } catch (_: Exception) {
-        }
-        onDispose {
-            try {
-                context.stopService(Intent(context, PlaybackService::class.java))
-            } catch (_: Exception) {
-            }
         }
     }
 
