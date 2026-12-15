@@ -157,7 +157,7 @@ class VlcSession(context: Context) : PlayerControl {
         if (released) return
         if (!forceReattach && viewState.attached && viewState.attachedLayout === layout) return
         try {
-            if (viewState.attached) {
+            if (viewState.attached && (forceReattach || viewState.attachedLayout !== layout)) {
                 try {
                     mediaPlayer.detachViews()
                 } catch (_: Exception) {
@@ -165,11 +165,13 @@ class VlcSession(context: Context) : PlayerControl {
                 viewState.attached = false
                 viewState.attachedLayout = null
             }
-            mediaPlayer.attachViews(layout, null, false, false)
+            if (!viewState.attached) {
+                mediaPlayer.attachViews(layout, null, false, false)
+                viewState.attached = true
+                viewState.attachedLayout = layout
+            }
             mediaPlayer.setAspectRatio(null)
             mediaPlayer.setScale(0f)
-            viewState.attached = true
-            viewState.attachedLayout = layout
         } catch (_: Exception) {
             viewState.attached = false
             viewState.attachedLayout = null
@@ -321,18 +323,19 @@ fun PlayerScreen(
         }
     }
 
-    fun ensureSurfaceAndPlay(forceReattach: Boolean) {
+    fun instantWakeRestore() {
         if (session.released) return
         viewState.layout?.let { layout ->
-            session.attachIfNeeded(layout, viewState, forceReattach = forceReattach)
+            session.attachIfNeeded(layout, viewState, forceReattach = false)
             layout.requestLayout()
         }
         try {
             session.mediaPlayer.setAspectRatio(null)
             session.mediaPlayer.setScale(0f)
-            if (!session.mediaPlayer.isPlaying) {
+            if (!session.userPaused && !session.mediaPlayer.isPlaying) {
                 session.mediaPlayer.play()
             }
+            playing = session.mediaPlayer.isPlaying
         } catch (_: Exception) {
         }
     }
@@ -377,11 +380,8 @@ fun PlayerScreen(
                         }
                     }
                 }
-                Lifecycle.Event.ON_START -> {
-                    ensureSurfaceAndPlay(forceReattach = true)
-                }
-                Lifecycle.Event.ON_RESUME -> {
-                    ensureSurfaceAndPlay(forceReattach = false)
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> {
+                    instantWakeRestore()
                 }
                 else -> {}
             }
@@ -424,6 +424,7 @@ fun PlayerScreen(
             when (event.type) {
                 MediaPlayer.Event.Playing -> {
                     hasPlayed = true
+                    bufferingPct = 100f
                     errorCount = 0
                     errorStamp = 0L
                     status = ""
@@ -472,10 +473,9 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(pipTick) {
-        if (pipTick > 0 && !session.released) {
-            delay(200)
-            ensureSurfaceAndPlay(forceReattach = false)
+    LaunchedEffect(pipTick, inPip) {
+        if (!session.released) {
+            instantWakeRestore()
         }
     }
 
@@ -488,7 +488,7 @@ fun PlayerScreen(
                 } catch (_: Exception) {
                 }
             }
-            delay(250)
+            delay(100)
         }
         if (session.released) return@LaunchedEffect
         hasPlayed = false
@@ -512,7 +512,7 @@ fun PlayerScreen(
     LaunchedEffect(errorStamp) {
         if (errorStamp != 0L) {
             if (errorCount < 5) {
-                delay(3000)
+                delay(1500)
                 errorCount++
                 if (!live && !session.released) {
                     try {
@@ -537,7 +537,7 @@ fun PlayerScreen(
         var lastRecover = 0L
         var ticks = 0
         while (true) {
-            delay(500)
+            delay(400)
             if (session.released) break
             try {
                 val mp = session.mediaPlayer
@@ -556,11 +556,11 @@ fun PlayerScreen(
                 }
 
                 if (live && catchUp && mp.isPlaying) {
-                    gainedMs += ((CATCH_UP_RATE - 1f) * 500f).toLong()
+                    gainedMs += ((CATCH_UP_RATE - 1f) * 400f).toLong()
                 }
 
                 ticks++
-                if (!live && ticks % 10 == 0 && resumeMs > 1_000L) {
+                if (!live && ticks % 12 == 0 && resumeMs > 1_000L) {
                     onProgress?.invoke(resumeMs, lengthMs)
                 }
 
