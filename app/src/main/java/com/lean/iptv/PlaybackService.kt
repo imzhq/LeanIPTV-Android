@@ -10,14 +10,13 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 
-// Keeps the app alive in the background while a video plays, so it carries on with the screen locked
 class PlaybackService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            PlayerHolder.player?.pause()
+            PlayerHolder.player?.stopStream()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
@@ -45,11 +44,11 @@ class PlaybackService : Service() {
 
         val notification = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
-            .setContentText("Playing - tap to open")
+            .setContentText("PiP active - tap to open")
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentIntent(openApp)
             .addAction(
-                Notification.Action.Builder(android.R.drawable.ic_media_pause, "Stop", stop).build()
+                Notification.Action.Builder(android.R.drawable.ic_media_stop, "Stop", stop).build()
             )
             .setOngoing(true)
             .build()
@@ -73,5 +72,3 @@ class PlaybackService : Service() {
         private const val NOTIFICATION_ID = 1
     }
 }
-
-// END OF FILE
