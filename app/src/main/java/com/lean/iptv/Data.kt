@@ -51,7 +51,7 @@ data class ContinueEntry(
 
 private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 
-private fun httpGet(url: String, timeoutMs: Int = 25000): String {
+private fun httpGet(url: String, timeoutMs: Int = 20000): String {
     val conn = URL(url).openConnection() as HttpURLConnection
     try {
         conn.connectTimeout = timeoutMs
@@ -176,13 +176,13 @@ class Api(host: String, username: String, password: String) {
         val conn = URL(apiUrl(kind.itemAction, extra)).openConnection() as HttpURLConnection
         var count = 0
         try {
-            conn.connectTimeout = 20_000
-            conn.readTimeout = 60_000
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 45_000
             conn.setRequestProperty("User-Agent", "Mozilla/5.0")
             val code = conn.responseCode
             if (code != 200) throw IOException("HTTP $code")
 
-            JsonReader(InputStreamReader(conn.inputStream.buffered(16_384), Charsets.UTF_8)).use { reader ->
+            JsonReader(InputStreamReader(conn.inputStream.buffered(32_768), Charsets.UTF_8)).use { reader ->
                 reader.isLenient = true
                 if (reader.peek() != JsonToken.BEGIN_ARRAY) return@withContext 0
                 reader.beginArray()
@@ -335,7 +335,7 @@ class AppState(
         if (!f.exists() || f.length() == 0L) return@withContext null
         try {
             val out = ArrayList<Item>()
-            BufferedReader(FileReader(f), 16_384).use { br ->
+            BufferedReader(FileReader(f), 32_768).use { br ->
                 while (true) {
                     val line = br.readLine() ?: break
                     val p1 = line.indexOf('\t')
@@ -359,7 +359,7 @@ class AppState(
     private suspend fun writeDiskCache(k: Kind, list: List<Item>) = withContext(Dispatchers.IO) {
         val f = cacheFileFor(k) ?: return@withContext
         try {
-            BufferedWriter(FileWriter(f, false), 16_384).use { bw ->
+            BufferedWriter(FileWriter(f, false), 32_768).use { bw ->
                 for (item in list) {
                     bw.write(item.id)
                     bw.append('\t')
@@ -640,13 +640,19 @@ class AppState(
             val lang = if (k == Kind.MOVIES) movieLanguage else "ALL"
             val collected = LinkedHashMap<String, Item>()
 
-            val streamCount = a.streamItems(
-                kind = k,
-                categoryId = null,
-                skipUhd = skipUhd,
-                movieLang = lang
-            ) { item ->
-                collected[item.id] = item
+            val streamCount = try {
+                a.streamItems(
+                    kind = k,
+                    categoryId = null,
+                    skipUhd = skipUhd,
+                    movieLang = lang
+                ) { item ->
+                    collected[item.id] = item
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                0
             }
 
             if (streamCount > 0 && collected.isNotEmpty()) {
@@ -668,6 +674,9 @@ class AppState(
                             movieLang = lang
                         ) { item ->
                             collected[item.id] = item
+                        }
+                        if (collected.size % 250 == 0 && collected.isNotEmpty()) {
+                            library[k] = collected.values.toList()
                         }
                     } catch (e: CancellationException) {
                         throw e
