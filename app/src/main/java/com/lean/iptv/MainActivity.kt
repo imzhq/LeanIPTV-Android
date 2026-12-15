@@ -3,7 +3,6 @@ package com.lean.iptv
 import android.Manifest
 import android.app.PictureInPictureParams
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
@@ -61,11 +60,12 @@ class MainActivity : ComponentActivity() {
     fun enterPip() {
         try {
             if (!isInPictureInPictureMode && PlayerHolder.player != null) {
-                enterPictureInPictureMode(
-                    PictureInPictureParams.Builder()
-                        .setAspectRatio(Rational(16, 9))
-                        .build()
-                )
+                val builder = PictureInPictureParams.Builder()
+                    .setAspectRatio(Rational(16, 9))
+                if (Build.VERSION.SDK_INT >= 31) {
+                    builder.setSeamlessResizeEnabled(true)
+                }
+                enterPictureInPictureMode(builder.build())
             }
         } catch (_: Exception) {
         }
@@ -107,7 +107,7 @@ sealed class Screen {
 fun App(activity: MainActivity) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("lean", Context.MODE_PRIVATE) }
-    val state = remember { AppState(prefs) }
+    val state = remember { AppState(prefs, context) }
     val scope = rememberCoroutineScope()
     val stack = remember { mutableStateListOf<Screen>(Screen.Login) }
 
