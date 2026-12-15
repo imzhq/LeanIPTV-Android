@@ -414,7 +414,6 @@ fun PlayerScreen(
                         } catch (_: Exception) {
                         }
                     }
-                    // If screen is locked while NOT in PiP, end the stream cleanly
                     if (!powerManager.isInteractive && !inPip) {
                         session.stopStream()
                         stopPlaybackService()
