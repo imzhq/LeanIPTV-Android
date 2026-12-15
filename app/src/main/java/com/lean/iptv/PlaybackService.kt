@@ -42,14 +42,18 @@ class PlaybackService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+        val stopAction = Notification.Action.Builder(
+            android.R.drawable.ic_menu_close_clear_cancel,
+            "Stop",
+            stop
+        ).build()
+
         val notification = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
             .setContentText("PiP active - tap to open")
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentIntent(openApp)
-            .addAction(
-                Notification.Action.Builder(android.R.drawable.ic_media_stop, "Stop", stop).build()
-            )
+            .addAction(stopAction)
             .setOngoing(true)
             .build()
 
